@@ -898,40 +898,56 @@ describe("DM Worker — one private reply per comment", () => {
   });
 });
 
-describe("DM Worker — account-wide campaign DM trigger safety", () => {
+describe("DM Worker — explicit trigger scope", () => {
   function createMockMessageJob(data: Record<string, unknown> = {}) {
     return {
       name: "process-message",
-      data: {
-        instagramAccountId: "ig_456",
-        messageId: "mid_abc",
-        messageText: "home",
-        senderId: "commenter_999",
-        ...data,
-      },
+      data: { instagramAccountId: "ig_456", messageId: "mid_abc", messageText: "can I get the LINK?", senderId: "commenter_999", ...data },
       id: "message_job_001",
       attemptsMade: 0,
     };
   }
 
-  it.each(["home", "casa", "LINK"])(
-    "does not let the comment keyword %s trigger an account-wide DM reply",
-    async (messageText) => {
-      const processor = getProcessor();
-      await processor(createMockMessageJob({ messageText }));
+  const generalDmAutomation = {
+    ...mockAutomation,
+    postId: null,
+    postUrl: null,
+    matchAnyPost: false,
+    pendingNextReel: false,
+    dmTriggerEnabled: true,
+    requireFollow: false,
+    followPromptMessage: null,
+    followPromptButtonLabel: null,
+  };
 
-      expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
-      expect(mockSendDirectMessage).not.toHaveBeenCalled();
-      expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
-      expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
-    }
-  );
-
-  it("keeps inbound replies available to stop sequences", async () => {
+  it("replies only when the automation explicitly uses general DM scope", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([generalDmAutomation]);
     const processor = getProcessor();
-    await processor(createMockMessageJob({ messageText: "Thanks!" }));
+    await processor(createMockMessageJob());
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({
+        dmTriggerEnabled: true, postId: null, matchAnyPost: false, pendingNextReel: false, isActive: true,
+      }) })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
 
-    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+  it.each(["home", "casa", "LINK"])("does not let post-scoped CTA %s escape into unrelated DMs", async (messageText) => {
+    mockPrisma.automation.findMany.mockResolvedValue([{ ...mockAutomation, dmTriggerEnabled: true }]);
+    const processor = getProcessor();
+    await processor(createMockMessageJob({ messageText }));
     expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("routes an overlapping general-DM keyword to one automation only", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...generalDmAutomation, id: "first" },
+      { ...generalDmAutomation, id: "second" },
+    ]);
+    const processor = getProcessor();
+    await processor(createMockMessageJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
   });
 });
