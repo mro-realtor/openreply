@@ -11,7 +11,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import { readCache, writeCache } from "@/lib/client-cache";
-import { hasCommentTrigger } from "@/lib/automation-triggers";
+import { hasCommentTrigger, isGeneralDmTrigger } from "@/lib/automation-triggers";
 
 interface Campaign {
   id: string;
@@ -297,7 +297,7 @@ export default function CampaignsPage({ workspaceMode = false }: { workspaceMode
     if (statusFilter === "active" && !a.isActive) return false;
     if (statusFilter === "paused" && a.isActive) return false;
     if (triggerFilter === "comment" && !hasCommentTrigger(a)) return false;
-    if (triggerFilter === "dm" && !a.dmTriggerEnabled) return false;
+    if (triggerFilter === "dm" && !isGeneralDmTrigger(a)) return false;
     if (!query) return true;
     return (
       a.name.toLowerCase().includes(query) ||
@@ -445,7 +445,7 @@ export default function CampaignsPage({ workspaceMode = false }: { workspaceMode
                 <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#697586]">
                   <span>@{auto.instagramAccount.username}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{auto.dmTriggerEnabled && hasCommentTrigger(auto) ? "Comments and Instagram DMs" : auto.dmTriggerEnabled ? "Instagram DM" : "Post or Reel comment"}</span>
+                  <span>{isGeneralDmTrigger(auto) ? "Instagram DM keyword" : hasCommentTrigger(auto) ? "Post or Reel comment" : "Unscoped"}</span>
                   {auto.keywords.length > 0 && <span className="truncate text-[#086dc9]">{auto.keywords.slice(0, 3).join(", ")}</span>}
                 </span>
               </span>
