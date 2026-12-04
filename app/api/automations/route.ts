@@ -394,7 +394,7 @@ export async function POST(request: NextRequest) {
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
-      dmTriggerEnabled: parsed.data.dmTriggerEnabled,
+      dmTriggerEnabled: false,
       dmMessage: parsed.data.dmMessage,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
@@ -502,6 +502,9 @@ export async function PATCH(request: NextRequest) {
     secondaryButtonLabel,
     ...automationData
   } = parsed.data;
+  // Legacy account-wide DM keyword triggers are fail-closed. Do not re-enable
+  // them through direct API requests while campaign keywords are post-scoped.
+  automationData.dmTriggerEnabled = false;
 
   // Keep dependent fields consistent: any-word clears keywords; a disabled
   // opening DM clears its message and button.
