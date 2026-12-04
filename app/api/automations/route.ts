@@ -63,9 +63,14 @@ const createAutomationSchema = z
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
-    (d) => d.dmTriggerEnabled
-      ? !d.matchAnyPost && !d.pendingNextReel && !d.postId
-      : d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
+    (d) => {
+      const commentScopeCount = [
+        Boolean(d.postId),
+        d.matchAnyPost,
+        d.pendingNextReel,
+      ].filter(Boolean).length;
+      return d.dmTriggerEnabled ? commentScopeCount === 0 : commentScopeCount === 1;
+    },
     { message: "Choose one trigger scope: a specific post, any post, next post, or a general DM keyword.", path: ["postId"] }
   )
   .refine((d) => !d.dmTriggerEnabled || (!d.publicReplyEnabled && !d.openingDmEnabled), {
@@ -539,10 +544,12 @@ export async function PATCH(request: NextRequest) {
     automationData.publicReplyMessage = null; automationData.openingDmEnabled = false;
     automationData.openingDmMessage = null; automationData.openingDmButtonLabel = null;
   } else {
-    const hasCommentScope = (automationData.postId ?? existing.postId) ||
-      (automationData.matchAnyPost ?? existing.matchAnyPost) ||
-      (automationData.pendingNextReel ?? existing.pendingNextReel);
-    if (!hasCommentScope) return NextResponse.json(
+    const commentScopeCount = [
+      Boolean(automationData.postId ?? existing.postId),
+      automationData.matchAnyPost ?? existing.matchAnyPost,
+      automationData.pendingNextReel ?? existing.pendingNextReel,
+    ].filter(Boolean).length;
+    if (commentScopeCount !== 1) return NextResponse.json(
       { success: false, error: "A comment automation needs a selected post, any-post scope, or next-post scope." },
       { status: 400 }
     );
