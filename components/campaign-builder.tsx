@@ -18,13 +18,14 @@ import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
+import { isGeneralDmTrigger } from "@/lib/automation-triggers";
 import {
   IMPORT_QUEUE_KEY,
   IMPORT_ACCOUNT_KEY,
   type ImportRow,
 } from "@/lib/import-queue";
 
-type TriggerScope = "specific" | "any" | "next";
+type TriggerScope = "specific" | "any" | "next" | "general";
 type MatchMode = "specific" | "any";
 
 interface LoadedCampaign {
@@ -251,14 +252,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         if (!c) return setNotFound(true);
         setName(c.name);
         setSelectedAccountId(c.instagramAccountId);
-        setTriggerScope(
-          c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
-        );
+        const generalDm = isGeneralDmTrigger(c);
+        setTriggerScope(generalDm ? "general" : c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific");
         setPostId(c.postId);
         setPostUrl(c.postUrl);
         setMatchMode(c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
-        setDmTriggerEnabled(false);
+        setDmTriggerEnabled(generalDm);
         setPublicReplyEnabled(c.publicReplyEnabled);
         setPublicReplyMessages(
           c.publicReplyMessages?.length
@@ -379,6 +379,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setPostCaption(caption ?? "");
   }
 
+  function selectTriggerScope(scope: TriggerScope) {
+    setTriggerScope(scope);
+    const generalDm = scope === "general";
+    setDmTriggerEnabled(generalDm);
+    if (generalDm) {
+      setPostId(null); setPostUrl(null); setPostThumb(null); setPostCaption("");
+      setPublicReplyEnabled(false); setOpeningDmEnabled(false);
+    }
+  }
+
   function ensureLinkToken() {
     setDmMessage((cur) => (cur.includes("{link}") ? cur : `${cur.trim()} {link}`.trim()));
   }
@@ -406,7 +416,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       pendingNextReel: triggerScope === "next",
       matchAnyWord: matchMode === "any",
       keywords: matchMode === "any" ? [] : keywords,
-      dmTriggerEnabled: false,
+      dmTriggerEnabled: triggerScope === "general",
       dmMessage,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
@@ -665,125 +675,34 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </div>
 
-        <Section title="When someone comments on">
-          <Radio
-            checked={triggerScope === "specific"}
-            onSelect={() => setTriggerScope("specific")}
-          >
-            a specific post or reel
-          </Radio>
-          {triggerScope === "specific" && (
-            <div className="rounded-lg border border-border p-2">
-              <PostPicker
-                selectedPostId={postId}
-                instagramAccountId={selectedAccountId}
-                usedPostIds={usedPosts}
-                onSelect={handlePostSelect}
-              />
-            </div>
-          )}
-          <Radio
-            checked={triggerScope === "any"}
-            onSelect={() => setTriggerScope("any")}
-          >
-            any post or reel
-          </Radio>
-          <Radio
-            checked={triggerScope === "next"}
-            onSelect={() => setTriggerScope("next")}
-          >
-            next post or reel
-          </Radio>
+        <Section title="When someone">
+          <Radio checked={triggerScope === "specific"} onSelect={() => selectTriggerScope("specific")}>comments on a specific post or reel</Radio>
+          {triggerScope === "specific" && <div className="rounded-lg border border-border p-2"><PostPicker selectedPostId={postId} instagramAccountId={selectedAccountId} usedPostIds={usedPosts} onSelect={handlePostSelect} /></div>}
+          <Radio checked={triggerScope === "any"} onSelect={() => selectTriggerScope("any")}>comments on any post or reel</Radio>
+          <Radio checked={triggerScope === "next"} onSelect={() => selectTriggerScope("next")}>comments on the next post or reel for @{username}</Radio>
+          <Radio checked={triggerScope === "general"} onSelect={() => selectTriggerScope("general")}>sends a keyword by direct message to @{username}</Radio>
+          {triggerScope === "general" && <p className="rounded-lg border border-border px-3 py-2.5 text-xs text-muted">This is an account-wide DM keyword trigger for @{username}. It works independently of posts and reels. Choose it only when you want the keyword to work in general DMs.</p>}
+          {triggerScope === "next" && <p className="rounded-lg border border-border px-3 py-2.5 text-xs text-muted">This campaign waits for the next post or reel published by @{username}, then attaches to that media only.</p>}
         </Section>
 
-        <Section title="And this comment has">
-          <Radio
-            checked={matchMode === "specific"}
-            onSelect={() => setMatchMode("specific")}
-          >
-            a specific word or words
-          </Radio>
-          {matchMode === "specific" && (
-            <div className="space-y-1">
-              <input
-                value={keywordText}
-                onChange={(e) => setKeywordText(e.target.value)}
-                placeholder="Enter a word or multiple"
-                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-              />
-              <p className="text-xs text-muted">Use commas to separate words</p>
-            </div>
-          )}
-          <Radio
-            checked={matchMode === "any"}
-            onSelect={() => setMatchMode("any")}
-          >
-            any word
-          </Radio>
-          <p className="rounded-lg border border-border px-3 py-2.5 text-xs text-muted">
-            DM keyword replies are paused for safety. This automation only
-            responds to matching comments on its selected post.
-          </p>
-          <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
-            <span className="text-sm text-foreground">
-              reply to their comments under the post
-            </span>
-            <Toggle
-              on={publicReplyEnabled}
-              onToggle={() => setPublicReplyEnabled(!publicReplyEnabled)}
-            />
-          </div>
-          {publicReplyEnabled && (
-            <div className="space-y-2">
-              {publicReplyMessages.map((msg, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <input
-                    value={msg}
-                    onChange={(e) =>
-                      setPublicReplyMessages((prev) =>
-                        prev.map((m, idx) => (idx === i ? e.target.value : m))
-                      )
-                    }
-                    placeholder="Sent you a DM! 📩"
-                    maxLength={1000}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                  />
-                  {publicReplyMessages.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPublicReplyMessages((prev) =>
-                          prev.filter((_, idx) => idx !== i)
-                        )
-                      }
-                      className="shrink-0 px-2 text-muted hover:text-error"
-                      aria-label="Remove reply"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-              ))}
-              {publicReplyMessages.length < 10 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPublicReplyMessages((prev) => [...prev, ""])
-                  }
-                  className="text-xs font-medium text-accent hover:underline"
-                >
-                  + Add another reply
-                </button>
-              )}
-              <p className="text-xs text-muted">
-                One is picked at random each time, so replies don&apos;t look
-                identical.
-              </p>
-            </div>
-          )}
+        <Section title={triggerScope === "general" ? "And this DM has" : "And this comment has"}>
+          <Radio checked={matchMode === "specific"} onSelect={() => setMatchMode("specific")}>a specific word or words</Radio>
+          {matchMode === "specific" && <div className="space-y-1"><input value={keywordText} onChange={(e) => setKeywordText(e.target.value)} placeholder="Enter a word or multiple" className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none" /><p className="text-xs text-muted">Use commas to separate words</p></div>}
+          <Radio checked={matchMode === "any"} onSelect={() => setMatchMode("any")}>{triggerScope === "general" ? "any incoming DM" : "any comment"}</Radio>
         </Section>
 
+        {triggerScope !== "general" && (
+          <Section title="And then reply to their comment">
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5"><span className="text-sm text-foreground">post a public reply under the comment</span><Toggle on={publicReplyEnabled} onToggle={() => setPublicReplyEnabled(!publicReplyEnabled)} /></div>
+            {publicReplyEnabled && <div className="space-y-2">
+              {publicReplyMessages.map((msg, i) => <div key={i} className="flex items-center gap-2"><input value={msg} onChange={(e) => setPublicReplyMessages((prev) => prev.map((m, idx) => idx === i ? e.target.value : m))} placeholder="Sent you a DM! 📩" maxLength={1000} className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none" />{publicReplyMessages.length > 1 && <button type="button" onClick={() => setPublicReplyMessages((prev) => prev.filter((_, idx) => idx !== i))} className="shrink-0 px-2 text-muted hover:text-error" aria-label="Remove reply">✕</button>}</div>)}
+              {publicReplyMessages.length < 10 && <button type="button" onClick={() => setPublicReplyMessages((prev) => [...prev, ""])} className="text-xs text-accent hover:underline">+ Add another reply</button>}
+              <p className="text-xs text-muted">One reply is picked at random for each matched comment.</p>
+            </div>}
+          </Section>
+        )}
         <Section title="They will get">
+          {triggerScope !== "general" && (
           <div className="rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">an opening DM</span>
@@ -812,6 +731,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </div>
             )}
           </div>
+          )}
           <div className="mt-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">
