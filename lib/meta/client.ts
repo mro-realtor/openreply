@@ -84,6 +84,7 @@ export interface InstagramMedia {
   caption?: string;
   media_type: string;
   media_product_type?: string;
+  is_shared_to_feed?: boolean;
   media_url?: string;
   thumbnail_url?: string;
   timestamp: string;
@@ -598,7 +599,7 @@ export async function getUserInfo(accessToken: string): Promise<InstagramUser> {
 }
 
 const MEDIA_FIELDS =
-  "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,permalink,like_count,comments_count";
+  "id,caption,media_type,media_product_type,is_shared_to_feed,media_url,thumbnail_url,timestamp,permalink,like_count,comments_count";
 
 // Instagram caps a single media page at 100 items.
 const MEDIA_PAGE_SIZE = 100;

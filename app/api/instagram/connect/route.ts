@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { canManageWorkspace, getCurrentWorkspaceContext } from "@/lib/workspace-access";
 import { getBaseUrl, getMissingInstagramOAuthEnv } from "@/lib/env";
 import { createOAuthState, getAuthorizationUrl } from "@/lib/meta/oauth";
+import { prisma } from "@/lib/db/client";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const context = await getCurrentWorkspaceContext();
   if (!context) {
     return NextResponse.redirect(`${getBaseUrl()}/login`);
@@ -25,7 +26,19 @@ export async function GET() {
   }
 
   const redirectUri = `${getBaseUrl()}/api/instagram/callback`;
-  const state = createOAuthState(context.workspaceId);
+  const targetAccountId = request.nextUrl.searchParams.get("instagramAccountId");
+  let expectedInstagramId: string | undefined;
+  if (targetAccountId) {
+    const account = await prisma.instagramAccount.findFirst({
+      where: { id: targetAccountId, workspaceId: context.workspaceId },
+      select: { instagramId: true },
+    });
+    if (!account) {
+      return NextResponse.redirect(`${getBaseUrl()}/settings?instagram=account_not_found`);
+    }
+    expectedInstagramId = account.instagramId;
+  }
+  const state = createOAuthState(context.workspaceId, expectedInstagramId);
 
   return NextResponse.redirect(getAuthorizationUrl(redirectUri, state));
 }
