@@ -1204,6 +1204,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     }
  
 
+}
+
 async function processJob(job: Job<DmQueueJob>): Promise<void> {
   if (job.name === POSTBACK_JOB_NAME) {
     return processPostback(job as Job<ProcessPostbackJob>);
