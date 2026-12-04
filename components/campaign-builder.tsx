@@ -259,7 +259,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setMatchMode(c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
         setDmTriggerEnabled(generalDm);
-        setPublicReplyEnabled(c.publicReplyEnabled);
+        setPublicReplyEnabled(generalDm ? false : c.publicReplyEnabled);
         setPublicReplyMessages(
           c.publicReplyMessages?.length
             ? c.publicReplyMessages
@@ -267,7 +267,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               ? [c.publicReplyMessage]
               : [""]
         );
-        setOpeningDmEnabled(c.openingDmEnabled);
+        setOpeningDmEnabled(generalDm ? false : c.openingDmEnabled);
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
         setDmMessage(c.dmMessage);
@@ -675,7 +675,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </div>
 
-        <Section title="When someone">
+        <Section title="Starts when">
           <Radio checked={triggerScope === "specific"} onSelect={() => selectTriggerScope("specific")}>comments on a specific post or reel</Radio>
           {triggerScope === "specific" && <div className="rounded-lg border border-border p-2"><PostPicker selectedPostId={postId} instagramAccountId={selectedAccountId} usedPostIds={usedPosts} onSelect={handlePostSelect} /></div>}
           <Radio checked={triggerScope === "any"} onSelect={() => selectTriggerScope("any")}>comments on any post or reel</Radio>
