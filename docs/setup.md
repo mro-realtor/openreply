@@ -74,9 +74,9 @@ DATABASE_URL="postgresql://...proxy.rlwy.net.../railway" npm run db:migrate
    - `DATABASE_URL` and `REDIS_URL`: the public Railway URLs (`DATABASE_PUBLIC_URL` and `REDIS_PUBLIC_URL` from Railway).
    - `ENCRYPTION_KEY`: the exact same value as on the worker.
 3. Deploy. The build runs `prisma generate` before `next build`, so the Prisma client is generated even though it is gitignored.
-4. The daily token-refresh cron is wired up in `vercel.json`.
+4. The daily token-refresh cron is wired up in `vercel.json`. The self-hosted Easypanel worker also refreshes Instagram tokens every 24 hours, including re-subscribing comment and message webhooks for each refreshed account.
 
-Note on crons: Vercel's free plan allows each cron to run at most once per day. The repo's crons are set to daily for that reason. The comment polling reconciler does not use a Vercel cron; it runs inside the Railway worker on its own interval, so the free plan is not a constraint there.
+Note on crons: Vercel's free plan allows each cron to run at most once per day. The repo's Vercel crons are set to daily for that reason. Easypanel does not run `vercel.json` schedules, so the always-on worker handles token refresh and comment reconciliation there. If Meta has revoked permissions or the token can no longer be refreshed, an owner or admin can use **Repair access** in Settings; the app then starts a reconnect for only that Instagram account and asks the user to approve Meta's permissions.
 
 Optional custom domain: if you want `openreply.yoursite.com` instead of the Vercel URL, add it in Vercel under Domains and make it primary. Then update `NEXTAUTH_URL` and the two Meta URLs (Step 7 and Step 8 below) to the new domain, and update the worker's `NEXTAUTH_URL` too, or tracked links in DMs will point at the old domain.
 

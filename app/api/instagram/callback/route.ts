@@ -55,6 +55,11 @@ export async function GET(request: NextRequest) {
     // can be matched back to this account. Fall back to id if user_id is
     // ever absent.
     const instagramId = userInfo.user_id ?? userInfo.id;
+    if (state.expectedInstagramId && state.expectedInstagramId !== instagramId) {
+      return NextResponse.redirect(
+        `${baseUrl}/settings?instagram=account_mismatch`
+      );
+    }
     const connection = await canConnectInstagramAccount({
       workspaceId: state.workspaceId,
       instagramId,
@@ -104,6 +109,11 @@ export async function GET(request: NextRequest) {
       },
     });
 
+    if (state.expectedInstagramId) {
+      return NextResponse.redirect(
+        `${baseUrl}/settings?instagram=${webhookSubscribed ? "reconnected" : "webhook_pending"}`
+      );
+    }
     return NextResponse.redirect(`${baseUrl}/dashboard?connected=true`);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";

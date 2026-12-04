@@ -35,6 +35,28 @@ const MESSAGES: Record<string, { tone: Tone; title: string; detail: string }> = 
     detail:
       "That Instagram account is connected to another workspace. Disconnect it there first, or connect a different account.",
   },
+  account_not_found: {
+    tone: "error",
+    title: "Connected account not found",
+    detail: "Refresh the settings page and choose one of the connected accounts.",
+  },
+  account_mismatch: {
+    tone: "error",
+    title: "Different Instagram account selected",
+    detail:
+      "No account was changed. Sign in to Meta with the Instagram account you selected, then try Repair access again.",
+  },
+  reconnected: {
+    tone: "success",
+    title: "Instagram access restored",
+    detail: "The selected account was reconnected and its comment and message webhooks are active.",
+  },
+  webhook_pending: {
+    tone: "warning",
+    title: "Instagram connected, webhook needs attention",
+    detail:
+      "The account token was updated, but Meta did not confirm webhook access. Use Repair access again or check the Meta permissions for this Instagram account.",
+  },
 };
 
 export function InstagramConnectNotice() {

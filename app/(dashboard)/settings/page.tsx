@@ -55,6 +55,8 @@ export default function SettingsPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"ADMIN" | "MEMBER">("MEMBER");
   const [memberError, setMemberError] = useState<string | null>(null);
+  const [memberNotice, setMemberNotice] = useState<string | null>(null);
+  const [connectionNotice, setConnectionNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     Promise.all([
@@ -88,9 +90,51 @@ export default function SettingsPage() {
     window.location.reload();
   }
 
+  async function repairInstagramAccess(instagramAccountId: string) {
+    setBusy(`repair:${instagramAccountId}`);
+    setConnectionNotice(null);
+    try {
+      const res = await fetch("/api/instagram/refresh-access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instagramAccountId }),
+      });
+      const payload = await res.json();
+      if (payload.reconnectRequired) {
+        window.location.assign(
+          `/api/instagram/connect?instagramAccountId=${encodeURIComponent(instagramAccountId)}`
+        );
+        return;
+      }
+      if (!res.ok || !payload.success) {
+        throw new Error(payload.error ?? "Could not restore Instagram access");
+      }
+      if (!payload.data?.webhookSubscribed) {
+        throw new Error(
+          "The token was refreshed, but Meta did not confirm webhook access. Try again or reconnect this account."
+        );
+      }
+      const statsRes = await fetch("/api/dashboard/stats");
+      const statsPayload = await statsRes.json();
+      if (statsPayload.success) setData(statsPayload.data);
+      setConnectionNotice({
+        tone: "success",
+        text: `@${payload.data.username} access refreshed and webhook restored.`,
+      });
+    } catch (error) {
+      setConnectionNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Could not restore Instagram access",
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function inviteMember(event: React.FormEvent) {
     event.preventDefault();
     setMemberError(null);
+    setMemberNotice(null);
     setBusy("invite");
     const res = await fetch("/api/workspace/members", {
       method: "POST",
@@ -101,6 +145,7 @@ export default function SettingsPage() {
     if (payload.success) {
       setMembersData(payload.data);
       setInviteEmail("");
+      setMemberNotice("Workspace access is active. The teammate can sign in with this email and request a one-time link.");
     } else {
       setMemberError(payload.error ?? "Could not invite member");
     }
@@ -161,6 +206,18 @@ export default function SettingsPage() {
         <h2 className="text-base font-semibold mb-6">Instagram Connection</h2>
 
         <div className="space-y-4">
+          {connectionNotice && (
+            <p
+              role="status"
+              className={`rounded-lg border px-3 py-2 text-sm ${
+                connectionNotice.tone === "success"
+                  ? "border-success/20 bg-success/10 text-success"
+                  : "border-error/20 bg-error/10 text-error"
+              }`}
+            >
+              {connectionNotice.text}
+            </p>
+          )}
           <div className="flex items-center justify-between gap-3 py-3 border-b border-border">
             <div>
               <p className="text-sm font-medium text-foreground">Status</p>
@@ -215,15 +272,24 @@ export default function SettingsPage() {
                     · {account.webhookSubscribed ? "Webhook ready" : "Webhook pending"}
                   </p>
                 </div>
-                <button
-                  onClick={() => disconnectInstagram(account.id)}
-                  disabled={busy === `disconnect:${account.id}`}
-                  className="inline-flex items-center justify-center rounded border border-error/20 px-4 py-2 text-sm font-medium text-error transition-all hover:border-error/40 hover:bg-error/10 disabled:opacity-50"
-                >
-                  {busy === `disconnect:${account.id}`
-                    ? "Disconnecting..."
-                    : "Disconnect"}
-                </button>
+                <div className="grid gap-2 sm:flex sm:shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => repairInstagramAccess(account.id)}
+                    disabled={busy !== null}
+                    className="inline-flex min-h-11 items-center justify-center rounded bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    {busy === `repair:${account.id}` ? "Repairing access..." : "Repair access"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => disconnectInstagram(account.id)}
+                    disabled={busy !== null}
+                    className="inline-flex min-h-11 items-center justify-center rounded border border-error/20 px-4 py-2 text-sm font-medium text-error transition-all hover:border-error/40 hover:bg-error/10 disabled:opacity-50"
+                  >
+                    {busy === `disconnect:${account.id}` ? "Disconnecting..." : "Disconnect"}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -241,6 +307,9 @@ export default function SettingsPage() {
 
       <section className="panel rounded p-4 sm:p-6">
         <h2 className="text-base font-semibold mb-6">Team</h2>
+        <p className="mb-4 text-sm leading-6 text-muted">
+          Adding a teammate provisions workspace access immediately. They sign in with their own work email and a one-time link.
+        </p>
         <div className="space-y-3">
           {membersData?.members.map((member) => (
             <div
@@ -331,8 +400,13 @@ export default function SettingsPage() {
               disabled={busy === "invite"}
               className="rounded bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
             >
-              {busy === "invite" ? "Inviting..." : "Invite"}
+              {busy === "invite" ? "Adding..." : "Add member"}
             </button>
+            {memberNotice && (
+              <p role="status" className="sm:col-span-3 text-sm text-success">
+                {memberNotice}
+              </p>
+            )}
             {memberError && (
               <p className="sm:col-span-3 text-sm text-error">{memberError}</p>
             )}
