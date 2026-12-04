@@ -241,22 +241,20 @@ export default function PostPicker({
 
   return (
     <div className="space-y-2.5">
-      {visible.length === 0 ? (
-        <p className="text-sm text-muted">No posts or reels found.</p>
+      {previewPosts.length > 0 ? (
+        <div className="grid max-w-[22rem] grid-cols-4 gap-2">
+          {previewPosts.map((post) => renderPost(post))}
+        </div>
       ) : (
-        <>
-          <div className="grid max-w-[22rem] grid-cols-4 gap-2">
-            {previewPosts.map((post) => renderPost(post))}
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowAll(true)}
-            className="text-sm font-medium text-accent hover:underline"
-          >
-            Show All <span className="text-muted">({visible.length})</span>
-          </button>
-        </>
+        <p className="text-sm text-muted">No posts match the current filter.</p>
       )}
+      <button
+        type="button"
+        onClick={() => setShowAll(true)}
+        className="text-sm font-medium text-accent hover:underline"
+      >
+        Show All <span className="text-muted">({visible.length})</span>
+      </button>
 
       {showAll && (
         <div
