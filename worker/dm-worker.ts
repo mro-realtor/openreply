@@ -1,6 +1,7 @@
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
+import { attachPendingNextMediaCampaigns } from "@/lib/queue/next-media-trigger";
 import { deliverDueSequenceSteps } from "@/lib/sequences/delivery";
 import os from "node:os";
 
@@ -37,6 +38,12 @@ async function poll() {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("[DM Worker] Comment reconciliation failed:", message);
+  }
+  try {
+    await attachPendingNextMediaCampaigns();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Next post/reel binding failed:", message);
   }
 }
 

@@ -63,9 +63,20 @@ const createAutomationSchema = z
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
-    (d) => d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
-    { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
+    (d) => {
+      const commentScopeCount = [
+        Boolean(d.postId),
+        d.matchAnyPost,
+        d.pendingNextReel,
+      ].filter(Boolean).length;
+      return d.dmTriggerEnabled ? commentScopeCount === 0 : commentScopeCount === 1;
+    },
+    { message: "Choose one trigger scope: a specific post, any post, next post, or a general DM keyword.", path: ["postId"] }
   )
+  .refine((d) => !d.dmTriggerEnabled || (!d.publicReplyEnabled && !d.openingDmEnabled), {
+    message: "Public comment replies and opening DMs are only available for comment triggers.",
+    path: ["dmTriggerEnabled"],
+  })
   // And it must match either specific words or any word.
   .refine((d) => d.matchAnyWord || d.keywords.length >= 1, {
     message: "Add at least one keyword, or match any word",
@@ -341,6 +352,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (parsed.data.pendingNextReel && parsed.data.isActive) {
+    const existingNext = await prisma.automation.findFirst({
+      where: { instagramAccountId: instagramAccount.id, pendingNextReel: true, isActive: true },
+      select: { id: true, name: true },
+    });
+    if (existingNext) return NextResponse.json(
+      { success: false, error: `Only one active next-post trigger is allowed per account. Pause or finish "${existingNext.name}" first.` },
+      { status: 409 }
+    );
+  }
+
   const { trackedDestinationUrl, secondaryDestinationUrl, secondaryButtonLabel } =
     parsed.data;
 
@@ -372,7 +394,7 @@ export async function POST(request: NextRequest) {
   const { pendingNextReel, matchAnyPost, matchAnyWord, openingDmEnabled } =
     parsed.data;
   // A post is only stored for the "specific post" trigger.
-  const isSpecificPost = !pendingNextReel && !matchAnyPost;
+  const isSpecificPost = !parsed.data.dmTriggerEnabled && !pendingNextReel && !matchAnyPost;
   const publicReplyList = (
     parsed.data.publicReplyMessages.length > 0
       ? parsed.data.publicReplyMessages
@@ -394,7 +416,7 @@ export async function POST(request: NextRequest) {
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
-      dmTriggerEnabled: false,
+      dmTriggerEnabled: parsed.data.dmTriggerEnabled,
       dmMessage: parsed.data.dmMessage,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
@@ -502,9 +524,37 @@ export async function PATCH(request: NextRequest) {
     secondaryButtonLabel,
     ...automationData
   } = parsed.data;
-  // Legacy account-wide DM keyword triggers are fail-closed. Do not re-enable
-  // them through direct API requests while campaign keywords are post-scoped.
-  automationData.dmTriggerEnabled = false;
+  const dmTriggerEnabled =
+    parsed.data.dmTriggerEnabled ??
+    (existing.dmTriggerEnabled && !existing.postId && !existing.matchAnyPost && !existing.pendingNextReel);
+  if (automationData.pendingNextReel === true && (automationData.isActive ?? existing.isActive)) {
+    const existingNext = await prisma.automation.findFirst({
+      where: { instagramAccountId: existing.instagramAccountId, pendingNextReel: true, isActive: true, id: { not: automationId } },
+      select: { id: true, name: true },
+    });
+    if (existingNext) return NextResponse.json(
+      { success: false, error: `Only one active next-post trigger is allowed per account. Pause or finish "${existingNext.name}" first.` },
+      { status: 409 }
+    );
+  }
+  if (dmTriggerEnabled) {
+    automationData.postId = null; automationData.postUrl = null;
+    automationData.matchAnyPost = false; automationData.pendingNextReel = false;
+    automationData.publicReplyEnabled = false; automationData.publicReplyMessages = [];
+    automationData.publicReplyMessage = null; automationData.openingDmEnabled = false;
+    automationData.openingDmMessage = null; automationData.openingDmButtonLabel = null;
+  } else {
+    const commentScopeCount = [
+      Boolean(automationData.postId ?? existing.postId),
+      automationData.matchAnyPost ?? existing.matchAnyPost,
+      automationData.pendingNextReel ?? existing.pendingNextReel,
+    ].filter(Boolean).length;
+    if (commentScopeCount !== 1) return NextResponse.json(
+      { success: false, error: "A comment automation needs a selected post, any-post scope, or next-post scope." },
+      { status: 400 }
+    );
+  }
+  automationData.dmTriggerEnabled = dmTriggerEnabled;
 
   // Keep dependent fields consistent: any-word clears keywords; a disabled
   // opening DM clears its message and button.
@@ -521,7 +571,7 @@ export async function PATCH(request: NextRequest) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
   }
-  // Any-post / next-reel campaigns carry no specific post.
+  // Any-post / next-post campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
