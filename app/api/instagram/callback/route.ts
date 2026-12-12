@@ -7,21 +7,42 @@ import { getLongLivedToken, getUserInfo, subscribeInstagramAccountToWebhooks } f
 import {
   encryptToken,
   exchangeCodeForToken,
+  INSTAGRAM_CALLBACK_PATH,
+  OAUTH_NONCE_COOKIE,
+  oauthNonceCookieOptions,
   verifyOAuthState,
 } from "@/lib/meta/oauth";
+import { getRedisConnection } from "@/lib/queue/client";
 import { canManageWorkspace } from "@/lib/workspace-access";
 
 export async function GET(request: NextRequest) {
+  const response = await handleCallback(request).catch(() => {
+    console.error("[Instagram Callback] Unable to complete callback");
+    return new NextResponse(null, { status: 500 });
+  });
+  response.cookies.set(OAUTH_NONCE_COOKIE, "", oauthNonceCookieOptions(0));
+  return response;
+}
+
+async function handleCallback(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
   const error = request.nextUrl.searchParams.get("error");
-  const state = verifyOAuthState(request.nextUrl.searchParams.get("state"));
+  const state = verifyOAuthState(
+    request.nextUrl.searchParams.get("state"),
+    request.cookies.get(OAUTH_NONCE_COOKIE)?.value
+  );
   const baseUrl = getBaseUrl();
+
+  // DEL claims the nonce atomically, including when Meta returns an error.
+  if (!state || (await getRedisConnection().del(`oauth:instagram:nonce:${state.nonce}`)) !== 1) {
+    return NextResponse.redirect(`${baseUrl}/settings?instagram=invalid`);
+  }
 
   if (error) {
     return NextResponse.redirect(`${baseUrl}/settings?instagram=denied`);
   }
 
-  if (!code || !state) {
+  if (!code) {
     return NextResponse.redirect(`${baseUrl}/settings?instagram=invalid`);
   }
 
@@ -42,7 +63,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const redirectUri = `${baseUrl}/api/instagram/callback`;
+    const redirectUri = `${baseUrl}${INSTAGRAM_CALLBACK_PATH}`;
     const { accessToken: shortLivedToken } = await exchangeCodeForToken(
       code,
       redirectUri

@@ -83,7 +83,7 @@ export default function SettingsPage() {
     await fetch("/api/instagram/disconnect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ instagramAccountId }),
+      body: JSON.stringify({ accountId: instagramAccountId }),
     });
     window.location.reload();
   }
