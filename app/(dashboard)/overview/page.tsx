@@ -8,11 +8,21 @@
  * the insights permission); likes and comments are always available.
  */
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import AccountSelect from "@/components/account-select";
 import StatCard from "@/components/stat-card";
-import FollowerChart from "@/components/follower-chart";
 import type { OverviewResponse } from "@/app/api/instagram/overview/route";
+
+const FollowerChart = dynamic(() => import("@/components/follower-chart"), {
+  ssr: false,
+  loading: () => (
+    <div className="panel rounded p-4 sm:p-6" aria-hidden="true">
+      <div className="h-11" />
+      <div className="mt-6 h-56 rounded bg-zinc-200/60 sm:h-64" />
+    </div>
+  ),
+});
 
 function formatNumber(n: number | null): string {
   if (n === null) return "—";
