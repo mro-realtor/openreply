@@ -12,11 +12,24 @@ const INSTAGRAM_TOKEN_URL = "https://api.instagram.com/oauth/access_token";
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
-const STATE_MAX_AGE_MS = 10 * 60 * 1000;
+export const OAUTH_STATE_MAX_AGE_SECONDS = 10 * 60;
+export const INSTAGRAM_CALLBACK_PATH = "/api/instagram/callback";
+export const OAUTH_NONCE_COOKIE = "instagram_oauth_nonce";
+
+export function oauthNonceCookieOptions(maxAge = OAUTH_STATE_MAX_AGE_SECONDS) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax" as const,
+    path: INSTAGRAM_CALLBACK_PATH,
+    maxAge,
+  };
+}
 
 interface OAuthStatePayload {
   workspaceId: string;
   ts: number;
+  nonce: string;
 }
 
 function base64UrlEncode(value: string): string {
@@ -33,18 +46,18 @@ function signState(payload: string): string {
     .digest("base64url");
 }
 
-export function createOAuthState(workspaceId: string): string {
+export function createOAuthState(workspaceId: string, nonce: string): string {
   const payload = base64UrlEncode(
-    JSON.stringify({ workspaceId, ts: Date.now() } satisfies OAuthStatePayload)
+    JSON.stringify({ workspaceId, nonce, ts: Date.now() } satisfies OAuthStatePayload)
   );
   return `${payload}.${signState(payload)}`;
 }
 
-export function verifyOAuthState(state: string | null): OAuthStatePayload | null {
-  if (!state) return null;
+export function verifyOAuthState(state: string | null, nonce: string | undefined): OAuthStatePayload | null {
+  if (!state || !nonce) return null;
 
-  const [payload, signature] = state.split(".");
-  if (!payload || !signature) return null;
+  const [payload, signature, extra] = state.split(".");
+  if (!payload || !signature || extra !== undefined) return null;
 
   const expected = signState(payload);
   const signatureBuffer = Buffer.from(signature);
@@ -59,7 +72,24 @@ export function verifyOAuthState(state: string | null): OAuthStatePayload | null
 
   try {
     const parsed = JSON.parse(base64UrlDecode(payload)) as OAuthStatePayload;
-    if (!parsed.workspaceId || Date.now() - parsed.ts > STATE_MAX_AGE_MS) {
+    const age = Date.now() - parsed.ts;
+    if (
+      !parsed.workspaceId ||
+      !Number.isFinite(parsed.ts) ||
+      age < 0 ||
+      age > OAUTH_STATE_MAX_AGE_SECONDS * 1000 ||
+      typeof parsed.nonce !== "string" ||
+      !parsed.nonce
+    ) {
+      return null;
+    }
+
+    const stateNonce = Buffer.from(parsed.nonce);
+    const cookieNonce = Buffer.from(nonce);
+    if (
+      stateNonce.length !== cookieNonce.length ||
+      !timingSafeEqual(stateNonce, cookieNonce)
+    ) {
       return null;
     }
 

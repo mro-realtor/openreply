@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getCurrentWorkspaceId } from "@/lib/auth";
+import { canManageWorkspace, getCurrentWorkspaceContext } from "@/lib/workspace-access";
 import { prisma } from "@/lib/db/client";
 import { getDMQueue } from "@/lib/queue/client";
 import { getWorkerAlerts, getWorkerHealth } from "@/lib/ops/worker-health";
@@ -7,13 +7,16 @@ import { getWorkerAlerts, getWorkerHealth } from "@/lib/ops/worker-health";
 export const runtime = "nodejs";
 
 export async function GET() {
-  const workspaceId = await getCurrentWorkspaceId();
-  if (!workspaceId) {
+  const context = await getCurrentWorkspaceContext();
+  if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
       { status: 401 }
     );
   }
+
+  const { workspaceId } = context;
+  const canViewGlobalAlerts = canManageWorkspace(context.role);
 
   const [
     queueCounts,
@@ -26,7 +29,7 @@ export async function GET() {
   ] = await Promise.all([
     getDMQueue().getJobCounts("waiting", "active", "delayed", "failed"),
     getWorkerHealth(),
-    getWorkerAlerts(10),
+    canViewGlobalAlerts ? getWorkerAlerts(10) : [],
     prisma.webhookEvent.findMany({
       where: { workspaceId, status: "FAILED" },
       orderBy: { createdAt: "desc" },
@@ -76,7 +79,7 @@ export async function GET() {
     }),
     prisma.operationalEvent.findMany({
       where: {
-        OR: [{ workspaceId }, { workspaceId: null }],
+        OR: canViewGlobalAlerts ? [{ workspaceId }, { workspaceId: null }] : [{ workspaceId }],
       },
       orderBy: { createdAt: "desc" },
       take: 20,

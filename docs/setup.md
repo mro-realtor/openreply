@@ -209,7 +209,7 @@ Meta's `/me` returns two IDs. The `id` field is app-scoped. The `user_id` field 
 4. From a different Instagram account, comment `TEST` on that post. It must be a different account, because OpenReply ignores your own comments on purpose.
 5. Watch for the DM. If nothing arrives, check the DM Logs page and `/api/health`.
 
-Hit `/api/health` any time. It reports the database, Redis, queue, and worker heartbeat. If `worker.healthy` is false, the worker is not running or cannot reach Redis, and no DM will send even though webhooks are being received.
+`/api/health` returns HTTP 200 with `{"status":"ok"}` when the database, Redis, queue, and worker checks pass, or HTTP 503 with `{"status":"degraded"}` otherwise. Sign in and open Diagnostics to check the queue and worker heartbeat.
 
 If you want to inspect where a comment stopped, the Postgres tables tell you: `WebhookEvent` for delivery, `DmLog` for send status and errors, `OperationalEvent` for worker crashes and the polling reconciler's sweep logs.
 
@@ -299,7 +299,7 @@ Rules for you:
 Start by reading the docs, then ask me question 1.
 ```
 
-By the end, `/api/health` returns `status: ok` with `worker.healthy: true`, and a comment with your keyword from a second account produces a `SENT` row in the DM logs. If you get there, you are done.
+By the end, `/api/health` returns HTTP 200 with `{"status":"ok"}`, and a comment with your keyword from a second account produces a `SENT` row in the DM logs. If you get there, you are done.
 
 ## Letting other people use your instance
 

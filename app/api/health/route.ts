@@ -8,83 +8,35 @@ export const runtime = "nodejs";
 // cached response, or it reports stale worker start times.
 export const dynamic = "force-dynamic";
 
-type CheckStatus = "ok" | "error";
-
-interface HealthCheck {
-  status: CheckStatus;
-  detail?: string;
+async function checkDatabase() {
+  await prisma.$queryRaw`SELECT 1`;
+  return true;
 }
 
-async function checkDatabase(): Promise<HealthCheck> {
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    return { status: "ok" };
-  } catch (error) {
-    return {
-      status: "error",
-      detail: error instanceof Error ? error.message : "Database check failed",
-    };
-  }
+async function checkRedis() {
+  return (await getRedisConnection().ping()) === "PONG";
 }
 
-async function checkRedis(): Promise<HealthCheck> {
-  try {
-    const pong = await getRedisConnection().ping();
-    return { status: pong === "PONG" ? "ok" : "error", detail: pong };
-  } catch (error) {
-    return {
-      status: "error",
-      detail: error instanceof Error ? error.message : "Redis check failed",
-    };
-  }
+async function checkQueue() {
+  await getDMQueue().getJobCounts("waiting", "active", "delayed", "failed");
+  return true;
 }
 
-async function checkQueue(): Promise<HealthCheck & { counts?: unknown }> {
-  try {
-    const counts = await getDMQueue().getJobCounts(
-      "waiting",
-      "active",
-      "delayed",
-      "failed"
-    );
-    return { status: "ok", counts };
-  } catch (error) {
-    return {
-      status: "error",
-      detail: error instanceof Error ? error.message : "Queue check failed",
-    };
-  }
+async function checkWorker() {
+  return (await getWorkerHealth()).healthy;
 }
 
 export async function GET() {
-  const [database, redis, queue, worker] = await Promise.all([
+  const checks = await Promise.allSettled([
     checkDatabase(),
     checkRedis(),
     checkQueue(),
-    getWorkerHealth().catch((error) => ({
-      healthy: false,
-      heartbeat: null,
-      ageMs: null,
-      error: error instanceof Error ? error.message : "Worker check failed",
-    })),
+    checkWorker(),
   ]);
-
-  const healthy =
-    database.status === "ok" &&
-    redis.status === "ok" &&
-    queue.status === "ok" &&
-    worker.healthy;
+  const healthy = checks.every((check) => check.status === "fulfilled" && check.value);
 
   return NextResponse.json(
-    {
-      status: healthy ? "ok" : "degraded",
-      checks: {
-        database,
-        redis,
-        queue,
-        worker,
-      },
-    },
+    { status: healthy ? "ok" : "degraded" },
     { status: healthy ? 200 : 503 }
   );
 }
