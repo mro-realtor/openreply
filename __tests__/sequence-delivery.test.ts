@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { enrollment, send, sendQuickReply, usage } = vi.hoisted(() => ({
+const { enrollment, send, sendQuickReply, sendAttachment, usage } = vi.hoisted(() => ({
   enrollment: {
     createMany: vi.fn(),
     updateMany: vi.fn(),
@@ -10,13 +10,14 @@ const { enrollment, send, sendQuickReply, usage } = vi.hoisted(() => ({
   },
   send: vi.fn(),
   sendQuickReply: vi.fn(),
+  sendAttachment: vi.fn(),
   usage: vi.fn(),
 }));
 
 vi.mock("@/lib/db/client", () => ({
   prisma: { phoneLead: { findFirst: async () => null }, sequenceEnrollment: enrollment, sequence: { findFirst: async () => ({ id: "seq", steps }) } },
 }));
-vi.mock("@/lib/meta/client", () => ({ sendDirectMessage: send, sendDirectMessageWithQuickReplies: sendQuickReply }));
+vi.mock("@/lib/meta/client", () => ({ sendDirectMessage: send, sendDirectMessageWithAttachment: sendAttachment, sendDirectMessageWithQuickReplies: sendQuickReply }));
 vi.mock("@/lib/meta/oauth", () => ({ decryptToken: () => "token" }));
 vi.mock("@/lib/billing/usage", () => ({
   reserveWorkspaceDMSend: usage,
@@ -55,6 +56,46 @@ describe("sequence delivery", () => {
     expect(enrollment.createMany).not.toHaveBeenCalled();
     await enrollInSequence(campaign, "contact", null, Date.now() - 100);
     expect(enrollment.createMany).toHaveBeenCalledWith(expect.objectContaining({ skipDuplicates: true }));
+  });
+
+  it("runs a paused test snapshot for its sender without reserving a production send", async () => {
+    await enrollInSequence(campaign, "tester", null, Date.now() - 10, "run");
+    expect(enrollment.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      recipientId: "test:run",
+      testRecipient: "tester",
+    });
+    const entry = await enrollment.findUnique();
+    enrollment.findUnique.mockResolvedValue({
+      ...entry,
+      recipientId: "test:run",
+      testRecipient: "tester",
+      sequence: { ...entry.sequence, enabled: false },
+    });
+    await deliverDueSequenceSteps();
+    expect(send).toHaveBeenCalledExactlyOnceWith("token", "ig", "tester", "First");
+    expect(usage).not.toHaveBeenCalled();
+  });
+
+  it("advances a logic step without a send or reservation", async () => {
+    const entry = await enrollment.findUnique();
+    enrollment.findUnique.mockResolvedValue({
+      ...entry,
+      steps: [
+        {
+          id: "split",
+          delayMinutes: 0,
+          logic: { type: "randomizer", weights: [1, 1] },
+          routes: { 0: "next", 1: "next" },
+        },
+        { id: "next", message: "Next", delayMinutes: 3 },
+      ],
+    });
+    await deliverDueSequenceSteps();
+    expect(send).not.toHaveBeenCalled();
+    expect(usage).not.toHaveBeenCalled();
+    expect(enrollment.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ nextStep: 1, status: "PENDING" }) }),
+    );
   });
 
   it("delivers a claimed step and schedules the next one", async () => {
@@ -123,6 +164,39 @@ describe("sequence delivery", () => {
       ...makeStep(oneChoice)[0],
       buttons: [{ title: "Open", url: "https://example.com" }],
     }]).success).toBe(false);
+  });
+
+  it("sends uploaded media to the test recipient while waiting for a quick reply", async () => {
+    vi.stubEnv("NEXTAUTH_URL", "https://example.test");
+    try {
+      enrollment.findUnique.mockResolvedValue({
+        ...await enrollment.findUnique(),
+        recipientId: "test:run",
+        testRecipient: "tester",
+        steps: [{
+          ...steps[0], id: "question",
+          quickReplies: [{ id: "buy", title: "Buy" }],
+          contentBlocks: [
+            { type: "pdf", url: "/media/guide.pdf" },
+            { type: "image", url: "https://cdn.example.test/photo.jpg" },
+          ],
+        }],
+      });
+      await deliverDueSequenceSteps();
+      expect(usage).not.toHaveBeenCalled();
+      expect(sendQuickReply).toHaveBeenCalledWith("token", "ig", "tester", "First", [
+        { title: "Buy", payload: "sequence:entry:step:question:reply:buy" },
+      ]);
+      expect(sendAttachment.mock.calls).toEqual([
+        ["token", "ig", "tester", "file", "https://example.test/media/guide.pdf"],
+        ["token", "ig", "tester", "image", "https://cdn.example.test/photo.jpg"],
+      ]);
+      expect(enrollment.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: "WAITING" }),
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("sends quick replies and holds the enrollment until a choice arrives", async () => {

@@ -1,3 +1,4 @@
+import { resolveChoice } from "./language";
 import type {
   PhoneLead,
   CaptureSettings,
@@ -29,6 +30,7 @@ export async function armInstagram(
   username: string | null | undefined,
   keyword: string | null,
   mediaId: string | null,
+  isTest = false,
 ) {
   const key = {
     instagramAccountId: automation.instagramAccountId,
@@ -41,6 +43,7 @@ export async function armInstagram(
   });
   await arm(recipientId, {
     contactId: contact.id,
+    ...(isTest ? { isTest } : {}),
     automationId: automation.id,
     keyword,
     mediaId,
@@ -52,6 +55,7 @@ export async function arm(
   source:
     | { pageId: string }
     | {
+        isTest?: boolean;
         contactId: string;
         automationId: string;
         keyword: string | null;
@@ -71,6 +75,7 @@ export async function arm(
     where: { ...key, state: "stopped", handoff: false },
     data: {
       ...source,
+      isTest: "contactId" in source && !!source.isTest,
       state: "waiting",
       openedAt: new Date(),
       reply: null,
@@ -163,6 +168,7 @@ export async function instagramReply(
   messageId: string,
   text: string,
   at?: number,
+  payload?: string,
 ) {
   const account = await prisma.instagramAccount.findUnique({
     where: { instagramId },
@@ -180,6 +186,7 @@ export async function instagramReply(
     update: {},
     include: { lead: true },
   });
+  if (contact.choiceMessageId === messageId) return true;
   const fields = contact.customFields;
   const customFields: Prisma.InputJsonObject = {
     ...(fields && typeof fields === "object" && !Array.isArray(fields)
@@ -199,23 +206,32 @@ export async function instagramReply(
       data: { lastInteractionAt: new Date(at), customFields },
     });
   const lead = contact.lead;
+  if (lead?.handoff) return true;
+  if (contact.choiceAutomationId && at && isInstagramWindowOpen(at, Date.now())) {
+    const choice = await resolveChoice(contact, payload?.startsWith("language:") ? payload.slice(9) : text, messageId, at);
+    if (choice) return choice;
+  }
+  if (payload?.startsWith("language:")) return true;
   if (!lead) return false;
-  if (lead.handoff) return true;
   if (!lead.automationId) return false;
   const campaign = await prisma.automation.findFirst({
     where: {
       id: lead.automationId,
       instagramAccountId: account.id,
-      isActive: true,
+      ...(lead.isTest ? {} : { isActive: true }),
     },
     select: {
+      languageChoice: true,
       captureSettings: true,
       afterCaptureLinkUrl: true,
       afterCaptureMessageEn: true,
       afterCaptureMessageEs: true,
     },
   });
-  const config = campaign?.captureSettings ?? null;
+  if (lead.isTest) console.info("[TEST] capture", lead.automationId);
+  const config = campaign?.languageChoice && campaign.captureSettings && contact.language
+    ? { ...campaign.captureSettings, language: contact.language }
+    : campaign?.captureSettings ?? null;
   const url = campaign?.afterCaptureLinkUrl;
   const spanish = config?.language === "es";
   const body = spanish
@@ -227,7 +243,7 @@ export async function instagramReply(
     messageId,
     text,
     at,
-    !!(config?.url || account.captureSettings?.url),
+    !lead.isTest && !!(config?.url || account.captureSettings?.url),
     (message) =>
       sendDirectMessage(
         decryptToken(account.accessToken),

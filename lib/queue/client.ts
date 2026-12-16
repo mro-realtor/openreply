@@ -52,6 +52,7 @@ export interface ProcessFollowUpJob {
   interactionAt?: number;
   instagramAccountId: string;
   userId: string;
+  testRun?: string;
   automationId: string;
   commenterName?: string | null;
 }
@@ -65,6 +66,9 @@ export interface ProcessMessageJob {
   senderId: string;
   interactionAt?: number;
   quickReplyPayload?: string;
+  padded?: boolean;
+  targetId?: string;
+  testRun?: string;
 }
 
 export type DmQueueJob =

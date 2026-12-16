@@ -73,6 +73,7 @@ interface WebhookEntry {
 export interface WebhookMessageEvent {
   instagramAccountId: string;
   messageId: string;
+  padded?: boolean;
   messageText: string;
   senderId: string;
   interactionAt?: number;
@@ -212,6 +213,7 @@ export function parseMessageEvents(
         instagramAccountId: accountId,
         messageId,
         messageText: text ?? "",
+        ...(text !== message.text ? { padded: true } : {}),
         senderId,
         interactionAt: messaging.timestamp,
         ...(message.quick_reply?.payload ? { quickReplyPayload: message.quick_reply.payload } : {}),

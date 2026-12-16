@@ -156,6 +156,7 @@ export async function POST(request: NextRequest) {
           instagramAccountId: event.instagramAccountId,
           messageId: event.messageId,
           messageText: event.messageText,
+          padded: event.padded,
           senderId: event.senderId,
           interactionAt: event.interactionAt,
           quickReplyPayload: event.quickReplyPayload,
@@ -194,6 +195,7 @@ export async function POST(request: NextRequest) {
           automation: {
             isActive: true,
             openingDmEnabled: true,
+            languageChoice: false,
             instagramAccount: {
               instagramId: event.instagramAccountId,
             },

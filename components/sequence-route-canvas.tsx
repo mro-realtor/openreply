@@ -1,5 +1,6 @@
 "use client";
 
+import { outputs as logicOutputs, type Logic } from "@/lib/sequences/logic";
 import { useRef, useState, type PointerEvent } from "react";
 import {
   arrangeSequencePositions,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/sequences/graph";
 
 type Step = {
+  logic?: Logic;
   id?: string;
   routes?: Record<string, string | null>;
   buttons?: { title: string; url: string }[];
@@ -137,14 +139,14 @@ export default function SequenceRouteCanvas({
           </div>}
         </div>
         <p className="mx-auto rounded bg-[#e9edf1] px-3 py-1 text-xs text-[#535d6c]">Select a step to edit</p>
-        {!steps[selectedIndex]?.quickReplies?.length && <label className="flex items-center gap-2 text-xs text-[#535d6c]">
+        {!steps[selectedIndex]?.logic && !steps[selectedIndex]?.quickReplies?.length && <label className="flex items-center gap-2 text-xs text-[#535d6c]">
           Select Existing Step
           <select className={control} aria-label="Select Existing Step" disabled={!editable}
             value={currentTarget === null ? "" : String(currentTarget)}
             onChange={(event) => changeRoute(selectedIndex, event.target.value === "" ? null : Number(event.target.value))}>
             <option value="">End flow</option>
             {steps.map((step, index) => index === selectedIndex ? null : (
-              <option key={step.id ?? index} value={index}>Send Message{index ? ` #${index + 1}` : ""}</option>
+              <option key={step.id ?? index} value={index}>{step.logic?.type || "Send Message"}{index ? ` #${index + 1}` : ""}</option>
             ))}
           </select>
         </label>}
@@ -172,7 +174,7 @@ export default function SequenceRouteCanvas({
                 stroke="#8794a5" strokeWidth="2" fill="none" markerEnd="url(#sequence-route-arrow)" pointerEvents="none"
               />
               {steps.flatMap((step, index) => {
-                const outputs = step.quickReplies?.length
+                const outputs = step.logic ? logicOutputs(step.logic).map((output,i) => ({ output, label: step.logic?.type === "randomizer" ? "×" + step.logic.weights[i] : output })) : step.quickReplies?.length
                   ? step.quickReplies.map((reply) => ({ output: `quickReply:${reply.id}`, label: reply.title }))
                   : [{ output: "next", label: "Next Step" }];
                 return outputs.flatMap(({ output, label }, outputIndex) => {
@@ -182,7 +184,7 @@ export default function SequenceRouteCanvas({
                   const target = positions[targetIndex];
                   const selected = selectedConnection === index;
                   const startX = source.x + 265;
-                  const startY = source.y + (step.quickReplies?.length ? 45 + outputIndex * (80 / Math.max(1, outputs.length - 1)) : 70);
+                  const startY = source.y + (outputs.length > 1 ? 45 + outputIndex * (80 / Math.max(1, outputs.length - 1)) : 70);
                   return [<g key={`${step.id ?? index}-${output}`}>
                     <path
                       d={`M${startX},${startY} C${startX + 85},${startY} ${target.x - 85},${target.y + 52} ${target.x},${target.y + 52}`}
@@ -191,7 +193,7 @@ export default function SequenceRouteCanvas({
                       aria-label={`${label} from message ${index + 1} to message ${targetIndex + 1}`}
                       onClick={(event) => { event.stopPropagation(); setSelectedConnection(index); onSelectStep(index); }}
                     />
-                    {step.quickReplies?.length ? <text x={startX + 8} y={startY - 5} fill="#535d6c" fontSize="11">{label}</text> : null}
+                    {outputs.length > 1 ? <text x={startX + 8} y={startY - 5} fill="#535d6c" fontSize="11">{label}</text> : null}
                   </g>];
                 });
               })}
@@ -216,14 +218,14 @@ export default function SequenceRouteCanvas({
                 </button>}
                 <button className="block w-full p-4 text-left" aria-pressed={index === selectedIndex}
                   onClick={() => onSelectStep(index)}>
-                  <span className="block font-semibold">Send Message{index ? ` #${index + 1}` : ""}</span>
-                  <span className="mt-2 line-clamp-2 break-words rounded bg-[#f3f4f6] p-2 text-sm">{step.message || "Add a text"}</span>
+                  <span className="block font-semibold">{step.logic?.type || "Send Message"}{index ? ` #${index + 1}` : ""}</span>
+                  <span className="mt-2 line-clamp-2 break-words rounded bg-[#f3f4f6] p-2 text-sm">{step.logic ? (step.logic.type === "action" ? step.logic.action : step.logic.type === "condition" ? step.logic.check + " • " + step.logic.key : step.logic.weights.join(" / ")) : step.message || "Add a text"}</span>
                   {step.quickReplies?.map((reply) => <span key={reply.id}
                     className="mt-1 block rounded bg-[#eef4ff] p-2 text-center text-xs text-[#0069dc]">{reply.title || "Quick reply"}</span>)}
                   {step.buttons?.map((button, buttonIndex) => <span key={buttonIndex}
                     className="mt-1 block rounded bg-[#f3f4f6] p-2 text-center text-xs text-[#0069dc]">{button.title || "Website button"}</span>)}
                 </button>
-                {editable && <button type="button" aria-label={`Connect Next Step from message ${index + 1}`}
+                {editable && !step.logic && <button type="button" aria-label={`Connect Next Step from message ${index + 1}`}
                   className="absolute -right-2 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded-full border-2 border-white bg-[#0069dc] text-xs text-white shadow"
                   onPointerDown={(event) => { event.stopPropagation(); if (event.button === 0) routeDrag.current = index; }}
                   onPointerUp={(event) => event.stopPropagation()}

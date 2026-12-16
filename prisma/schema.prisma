@@ -166,6 +166,13 @@ model InstagramAccount {
 }
 
 model Contact {
+  language String?
+  choiceAutomationId String?
+  choiceAt DateTime?
+  choiceRetry Boolean @default(false)
+  choiceTestRun String?
+  testFollowId String?
+  choiceMessageId String?
   lead PhoneLead?
   id                 String   @id @default(cuid())
   instagramAccountId String
@@ -205,6 +212,9 @@ model FollowerSnapshot {
 }
 
 model Automation {
+  languageChoice Boolean @default(false)
+  defaultLanguage String @default("en")
+  dmMessageEs String?
   captureSettings CaptureSettings?
   id                 String   @id @default(cuid())
   workspaceId        String
@@ -333,6 +343,7 @@ enum SequenceStatus {
 }
 
 model SequenceEnrollment {
+  testRecipient String?
   id                 String         @id @default(cuid())
   sequenceId         String
   automationId       String?
@@ -601,6 +612,7 @@ model CaptureSettings {
 }
 
 model PhoneLead {
+  isTest Boolean @default(false)
   id String @id @default(cuid())
   contactId String? @unique
   contact Contact? @relation(fields:[contactId],references:[id],onDelete:Cascade)
@@ -624,4 +636,11 @@ model PhoneLead {
   webhookPending Boolean @default(false)
   @@unique([pageId,recipientId])
   @@index([webhookPending])
+}
+
+model FlowCode {
+  kind String
+  flowId String
+  code String @unique
+  @@id([kind, flowId])
 }

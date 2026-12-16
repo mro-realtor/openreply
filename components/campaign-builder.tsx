@@ -1,5 +1,6 @@
 "use client";
 
+import FlowCode from "./flow-code";
 import { isCaptureLink, linkMessages } from "@/lib/capture-defaults";
 
 /**
@@ -40,6 +41,7 @@ interface LoadedCampaign {
   keywords: string[];
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
+  languageChoice: boolean; defaultLanguage: string; dmMessageEs: string | null;
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -172,6 +174,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [openingDmMessage, setOpeningDmMessage] = useState("");
   const [openingDmButtonLabel, setOpeningDmButtonLabel] = useState("");
 
+  const [languageChoice, setLanguageChoice] = useState(false);
+  const [defaultLanguage, setDefaultLanguage] = useState("en");
+  const [dmMessageEs, setDmMessageEs] = useState("");
   const [dmMessage, setDmMessage] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [trackedDestinationUrl, setTrackedDestinationUrl] = useState("");
@@ -277,6 +282,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setOpeningDmEnabled(generalDm ? false : c.openingDmEnabled);
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
+        setLanguageChoice(c.languageChoice ?? false);
+        setDefaultLanguage(c.defaultLanguage ?? "en");
+        setDmMessageEs(c.dmMessageEs ?? "");
         setDmMessage(c.dmMessage);
         setLinkButtonLabel(c.linkButtonLabel ?? "Open link");
         setIsActive(c.isActive);
@@ -410,6 +418,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       return setError("Pick a post or reel to trigger the campaign.");
     if (matchMode === "specific" && keywords.length === 0)
       return setError("Add at least one keyword, or switch to any word.");
+    if (languageChoice && !dmMessageEs.trim()) return setError("Add the Spanish DM.");
     if (!dmMessage.trim()) return setError("Add the DM with the link.");
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError("Your opening DM needs a message and a button label.");
@@ -429,7 +438,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       matchAnyWord: matchMode === "any",
       keywords: matchMode === "any" ? [] : keywords,
       dmTriggerEnabled: triggerScope === "general",
-      dmMessage,
+      dmMessage, languageChoice, defaultLanguage, dmMessageEs: dmMessageEs.trim() || null,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
@@ -785,8 +794,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         </Section>
 
         <Section title="And then, they will get">
+          {campaignId && <FlowCode kind="automation" flowId={campaignId} />}
           <div className="rounded-lg border border-border p-3 space-y-2">
-            <span className="text-sm text-foreground">a DM with a link</span>
+            <label className="block text-sm"><input type="checkbox" checked={languageChoice} onChange={e => setLanguageChoice(e.target.checked)} /> Ask English / Español first</label>
+            {languageChoice && <>
+              <p className="text-xs">Replaces the opening prompt. Both versions share links and follow settings.</p>
+              <label className="text-sm">Fallback after two unknown replies <select value={defaultLanguage} onChange={e => setDefaultLanguage(e.target.value)}><option value="en">English</option><option value="es">Español</option></select></label>
+              <textarea className="w-full rounded border p-2 text-sm" rows={3} aria-label="Spanish DM" placeholder="Spanish DM" value={dmMessageEs} maxLength={1000} onChange={e => setDmMessageEs(e.target.value)} />
+            </>}
+            <span className="text-sm text-foreground">{languageChoice ? "English DM" : "a DM with a link"}</span>
             <textarea
               value={dmMessage}
               onChange={(e) => setDmMessage(e.target.value)}

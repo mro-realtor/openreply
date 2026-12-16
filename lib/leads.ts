@@ -16,6 +16,7 @@ export async function leads(workspaceId: string, q: string) {
     include,
     where: {
       phone: { not: null },
+      isTest: false,
       OR: [
         { contact: { instagramAccount: { workspaceId } } },
         { page: { workspaceId } },
