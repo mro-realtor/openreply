@@ -242,6 +242,9 @@ model Automation {
   sequenceId      String?
   followUpEnabled Boolean @default(false)
   afterCaptureLinkUrl String?
+  afterCaptureLinkButtonLabelEn String?
+  afterCaptureLinkButtonLabelEs String?
+  afterCaptureRequireFollow Boolean @default(false)
   afterCaptureMessageEn String?
   afterCaptureMessageEs String?
   followUpMessage String?

@@ -16,11 +16,16 @@ import {
 // immediately), so never cache it at the route or CDN layer.
 export const dynamic = "force-dynamic";
 
+const captureLabel = z.string().trim().max(20).transform(value => value || null).nullish();
+
 const captureLinkFields = {
   languageChoice: z.boolean().optional(),
   defaultLanguage: z.enum(["en","es"]).optional(),
   dmMessageEs: z.string().trim().min(1).max(1000).nullish(),
   afterCaptureLinkUrl: z.string().trim().refine(isCaptureLink, "Use an HTTP or HTTPS link").nullish(),
+  afterCaptureLinkButtonLabelEn: captureLabel,
+  afterCaptureLinkButtonLabelEs: captureLabel,
+  afterCaptureRequireFollow: z.boolean().optional(),
   afterCaptureMessageEn: z.string().trim().max(640).nullish(),
   afterCaptureMessageEs: z.string().trim().max(640).nullish(),
 };
@@ -446,12 +451,15 @@ export async function POST(request: NextRequest) {
       linkButtonLabel: parsed.data.linkButtonLabel || null,
       requireFollow: parsed.data.requireFollow,
       afterCaptureLinkUrl: parsed.data.afterCaptureLinkUrl,
+      afterCaptureLinkButtonLabelEn: parsed.data.afterCaptureLinkButtonLabelEn,
+      afterCaptureLinkButtonLabelEs: parsed.data.afterCaptureLinkButtonLabelEs,
+      afterCaptureRequireFollow: parsed.data.afterCaptureRequireFollow,
       afterCaptureMessageEn: parsed.data.afterCaptureMessageEn,
       afterCaptureMessageEs: parsed.data.afterCaptureMessageEs,
-      followPromptMessage: parsed.data.requireFollow
+      followPromptMessage: parsed.data.requireFollow || parsed.data.afterCaptureRequireFollow
         ? parsed.data.followPromptMessage || null
         : null,
-      followPromptButtonLabel: parsed.data.requireFollow
+      followPromptButtonLabel: parsed.data.requireFollow || parsed.data.afterCaptureRequireFollow
         ? parsed.data.followPromptButtonLabel || null
         : null,
       followUpEnabled: parsed.data.followUpEnabled,
@@ -588,7 +596,7 @@ export async function PATCH(request: NextRequest) {
     automationData.openingDmMessage = null;
     automationData.openingDmButtonLabel = null;
   }
-  if (automationData.requireFollow === false) {
+  if (automationData.requireFollow === false && !(automationData.afterCaptureRequireFollow ?? existing.afterCaptureRequireFollow)) {
     automationData.followPromptMessage = null;
     automationData.followPromptButtonLabel = null;
   }

@@ -7,9 +7,10 @@ import type {
 import { prisma } from "@/lib/db/client";
 import { step } from "./phone";
 import { buildLinkButtons } from "./link-buttons";
-import { defaults, isCaptureLink, linkMessages } from "./capture-defaults";
+import { renderMessageWithoutLink } from "./tracking/message";
+import { captureLabels, defaultFollowPrompt, defaults, isCaptureLink, linkMessages } from "./capture-defaults";
 import { decryptToken } from "./meta/oauth";
-import { sendDirectMessage, sendDirectMessageWithLinkButton } from "./meta/client";
+import { getUserFollowStatus, sendDirectMessageWithButton, sendDirectMessage, sendDirectMessageWithLinkButton } from "./meta/client";
 import { sendPageReply } from "./messenger/send";
 import { isInstagramWindowOpen } from "./sequences/rules";
 import { getDMQueue } from "./queue/client";
@@ -92,7 +93,7 @@ async function consume(
   at: number | undefined,
   webhook: boolean,
   send: (text: string) => Promise<unknown>,
-  link?: { url: string; send: () => Promise<unknown> },
+  link?: { url: string; send: () => Promise<boolean | null> },
 ): Promise<boolean> {
   if (lead.handoff || lead.messageId === messageId) return true;
   if (!config?.enabled || lead.state === "stopped") return false;
@@ -135,7 +136,7 @@ async function consume(
     }
     return true;
   }
-  let sent = false;
+  let sent: boolean | null = false;
   try {
     if (!action || !isInstagramWindowOpen(at, Date.now())) return true;
     const key =
@@ -148,11 +149,10 @@ async function consume(
           : "askEn";
     await send(config[key] || defaults[key]);
     if (pendingLink && isInstagramWindowOpen(at, Date.now())) {
-      await pendingLink.send();
-      sent = true;
+      sent = await pendingLink.send();
     }
   } finally {
-    if (pendingLink) {
+    if (pendingLink && sent !== null) {
       await prisma.phoneLead.update({
         where: { id: lead.id },
         data: { afterCaptureLinkSent: sent },
@@ -187,6 +187,7 @@ export async function instagramReply(
     include: { lead: true },
   });
   if (contact.choiceMessageId === messageId) return true;
+  const followTap = payload?.startsWith("capturefollow:") ?? false;
   const fields = contact.customFields;
   const customFields: Prisma.InputJsonObject = {
     ...(fields && typeof fields === "object" && !Array.isArray(fields)
@@ -203,11 +204,15 @@ export async function instagramReply(
           { lastInteractionAt: { lt: new Date(at) } },
         ],
       },
-      data: { lastInteractionAt: new Date(at), customFields },
+      data: { lastInteractionAt: new Date(at), customFields: followTap ? undefined : customFields },
     });
   const lead = contact.lead;
-  if (lead?.handoff) return true;
-  if (contact.choiceAutomationId && at && isInstagramWindowOpen(at, Date.now())) {
+  if (followTap) {
+    if (!lead?.handoff || lead.state !== "captured" || !lead.phone ||
+        lead.afterCaptureLinkSent !== null || payload !== `capturefollow:${lead.automationId}` ||
+        !isInstagramWindowOpen(at, Date.now())) return true;
+  } else if (lead?.handoff) return true;
+  if (!followTap && contact.choiceAutomationId && at && isInstagramWindowOpen(at, Date.now())) {
     const choice = await resolveChoice(contact, payload?.startsWith("language:") ? payload.slice(9) : text, messageId, at);
     if (choice) return choice;
   }
@@ -218,25 +223,78 @@ export async function instagramReply(
     where: {
       id: lead.automationId,
       instagramAccountId: account.id,
-      ...(lead.isTest ? {} : { isActive: true }),
+      ...(lead.isTest && !followTap ? {} : { isActive: true }),
     },
     select: {
       languageChoice: true,
       captureSettings: true,
       afterCaptureLinkUrl: true,
+      afterCaptureLinkButtonLabelEn: true,
+      afterCaptureLinkButtonLabelEs: true,
+      afterCaptureRequireFollow: true,
+      followPromptMessage: true,
+      followPromptButtonLabel: true,
       afterCaptureMessageEn: true,
       afterCaptureMessageEs: true,
     },
   });
   if (lead.isTest) console.info("[TEST] capture", lead.automationId);
-  const config = campaign?.languageChoice && campaign.captureSettings && contact.language
+  if (!campaign) return followTap;
+  const config = campaign.languageChoice && campaign.captureSettings && contact.language
     ? { ...campaign.captureSettings, language: contact.language }
-    : campaign?.captureSettings ?? null;
-  const url = campaign?.afterCaptureLinkUrl;
+    : campaign.captureSettings ?? null;
+  const url = (followTap && lead.afterCaptureLinkUrl) || campaign.afterCaptureLinkUrl;
   const spanish = config?.language === "es";
   const body = spanish
-    ? campaign?.afterCaptureMessageEs || linkMessages.es
-    : campaign?.afterCaptureMessageEn || linkMessages.en;
+    ? campaign.afterCaptureMessageEs || linkMessages.es
+    : campaign.afterCaptureMessageEn || linkMessages.en;
+  const label = spanish
+    ? campaign.afterCaptureLinkButtonLabelEs?.trim() || captureLabels.es
+    : campaign.afterCaptureLinkButtonLabelEn?.trim() || captureLabels.en;
+
+  // null leaves the link pending while the recipient follows and taps again.
+  const sendLink = async (url: string) => {
+    const token = decryptToken(account.accessToken);
+    const follows = campaign.afterCaptureRequireFollow
+      ? await getUserFollowStatus(token, recipientId) : true;
+    if (!isInstagramWindowOpen(at, Date.now())) return false;
+    if (follows === false) {
+      await sendDirectMessageWithButton(
+        token, instagramId, recipientId,
+        renderMessageWithoutLink({
+          message: campaign.followPromptMessage?.trim() || defaultFollowPrompt,
+          commenterName: contact.username,
+        }),
+        campaign.followPromptButtonLabel?.trim() || "i'm following",
+        `capturefollow:${lead.automationId}`,
+      );
+      return null;
+    }
+    if (followTap) {
+      // Only one concurrent tap can claim this pending version of the lead.
+      const claim = await prisma.phoneLead.updateMany({
+        where: { id: lead.id, updatedAt: lead.updatedAt, afterCaptureLinkSent: null },
+        data: { updatedAt: new Date() },
+      });
+      if (!claim.count) return null;
+    }
+    await sendDirectMessageWithLinkButton(
+      token, instagramId, recipientId, body, buildLinkButtons([{ url, label }], null),
+    );
+    return true;
+  };
+  if (followTap) {
+    if (!url || !isCaptureLink(url)) return true;
+    let sent: boolean | null = false;
+    try {
+      sent = await sendLink(url);
+    } finally {
+      if (sent !== null) await prisma.phoneLead.update({
+        where: { id: lead.id }, data: { afterCaptureLinkSent: sent },
+      });
+    }
+    return true;
+  }
   return consume(
     lead,
     config,
@@ -251,13 +309,7 @@ export async function instagramReply(
         recipientId,
         message,
       ),
-    url ? {
-      url,
-      send: () => sendDirectMessageWithLinkButton(
-        decryptToken(account.accessToken), instagramId, recipientId, body,
-        buildLinkButtons([{ url, label: spanish ? "Abrir enlace" : "Open link" }], null),
-      ),
-    } : undefined,
+    url ? { url, send: () => sendLink(url) } : undefined,
   );
 }
 

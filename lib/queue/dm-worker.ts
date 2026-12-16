@@ -1,3 +1,4 @@
+import { defaultFollowPrompt } from "@/lib/capture-defaults";
 import { isFlowCode } from "@/lib/flow-code";
 import { createHash } from "node:crypto";
 import { askLanguage, choices, prompt } from "@/lib/language";
@@ -569,7 +570,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         const promptText = renderMessageWithoutLink({
           message:
             automation.followPromptMessage ||
-            "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
+            defaultFollowPrompt,
           commenterName,
         });
         await sendPrivateReplyWithButton(
@@ -694,7 +695,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   const { instagramAccountId, userId, payload, fallback } = job.data;
 
-  if (payload.startsWith("language:") || payload.startsWith("testfollow:")) {
+  if (payload.startsWith("capturefollow:") || payload.startsWith("language:") || payload.startsWith("testfollow:")) {
     if (!job.data.interactionAt || fallback) return;
     return processMessage({ instagramAccountId, senderId: userId, messageId: job.data.mid ?? payload + job.data.interactionAt,
       messageText: choices.find(choice => choice.payload === payload)?.title ?? "", quickReplyPayload: payload,
@@ -793,7 +794,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       const promptText = renderMessageWithoutLink({
         message:
           automation.followPromptMessage ||
-          "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
+          defaultFollowPrompt,
         commenterName,
       });
       try {
