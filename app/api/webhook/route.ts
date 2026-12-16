@@ -114,12 +114,16 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Button taps from opening DMs → deliver the reveal message.
+    // Route Instagram button taps to the postback worker.
     const postbackEvents = parsePostbackEvents(
       payload as Parameters<typeof parsePostbackEvents>[0]
     );
 
     for (const event of postbackEvents) {
+      // Distinguish retries of the follow check when Meta omits the message ID.
+      const fallbackId = event.payload.startsWith("capturefollow:")
+        ? `${event.payload}_${event.interactionAt}`
+        : event.payload;
       await queue.add(
         POSTBACK_JOB_NAME,
         {
@@ -133,7 +137,7 @@ export async function POST(request: NextRequest) {
           // BullMQ forbids ":" in custom job ids, and the payload is
           // "reveal:<id>", so build with underscores and strip any colons.
           jobId: `postback_${event.instagramAccountId}_${event.userId}_${(
-            event.mid ?? event.payload
+            event.mid ?? fallbackId
           ).replace(/:/g, "_")}`,
         }
       );

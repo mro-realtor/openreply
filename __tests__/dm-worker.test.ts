@@ -1195,7 +1195,7 @@ describe("Phone capture worker", () => {
     if (sent) {
       expect(mockSendDirectMessage).toHaveBeenCalledBefore(mockSendDirectMessageWithLinkButton);
       expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledExactlyOnceWith(
-        "decrypted_token", "ig_456", "commenter_999", "Tu guía", [{ title: "Abrir enlace", url }],
+        "decrypted_token", "ig_456", "commenter_999", "Tu guía", [{ title: "Obtener el link", url }],
       );
       expect(mockPrisma.phoneLead.update).toHaveBeenCalledWith({
         where: { id: "lead" }, data: { afterCaptureLinkSent: true },
@@ -1203,6 +1203,69 @@ describe("Phone capture worker", () => {
     } else {
       expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
       if (age) expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    }
+  });
+  const url = "https://example.org/offer";
+  it.each([
+    ["en", false, false, null, "Get the link"],
+    ["es", true, true, "Mi oferta", "Mi oferta"],
+    ["en", true, null, "Claim offer", "Claim offer"],
+    ["en", true, false, null, null],
+  ] as const)("delivers the %s link with gate %s and follow status %s", async (language, gate, follows, label, title) => {
+    mockPrisma.contact.upsert.mockResolvedValueOnce({ id: "contact", lead });
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({
+      captureSettings: { ...config, language }, afterCaptureLinkUrl: url,
+      afterCaptureRequireFollow: gate, followPromptMessage: "Please follow",
+      [language === "es" ? "afterCaptureLinkButtonLabelEs" : "afterCaptureLinkButtonLabelEn"]: label,
+    });
+    mockPrisma.phoneLead.updateMany.mockResolvedValue({ count: 1 });
+    mockGetUserFollowStatus.mockResolvedValue(follows);
+    await getProcessor()(message);
+    expect(mockSendDirectMessage).toHaveBeenCalledOnce();
+    expect(mockGetUserFollowStatus).toHaveBeenCalledTimes(gate ? 1 : 0);
+    if (title) {
+      expect(mockSendDirectMessageWithLinkButton.mock.calls[0][4]).toEqual([{ title, url }]);
+    } else {
+      expect(mockSendDirectMessageWithButton).toHaveBeenCalledWith(
+        "decrypted_token", "ig_456", "commenter_999", "Please follow", "i'm following", "capturefollow:auto_789",
+      );
+      expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+      expect(mockPrisma.phoneLead.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([true, false])("rechecks a handed-off capture on tap (following %s)", async (follows) => {
+    const captured = { ...lead, handoff: true, state: "captured", phone: "+16196650511",
+      afterCaptureLinkUrl: url, afterCaptureLinkSent: null, updatedAt: new Date() };
+    mockPrisma.contact.upsert.mockResolvedValueOnce({ id: "contact", lead: captured, language: "en" });
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({
+      captureSettings: config, languageChoice: true, afterCaptureRequireFollow: true,
+      afterCaptureLinkButtonLabelEn: "Download", followPromptButtonLabel: "Check again",
+    });
+    mockPrisma.phoneLead.updateMany.mockResolvedValue({ count: 1 });
+    mockGetUserFollowStatus.mockResolvedValue(follows);
+    const tap = createMockPostbackJob({
+      instagramAccountId: "ig_456", userId: "commenter_999", payload: "capturefollow:auto_789",
+    });
+    await getProcessor()(tap);
+    expect(mockPrisma.automation.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "auto_789", isActive: true }),
+    }));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    if (follows) {
+      expect(mockSendDirectMessageWithLinkButton.mock.calls[0][4]).toEqual([{ title: "Download", url }]);
+      expect(mockPrisma.phoneLead.update).toHaveBeenCalledWith({
+        where: { id: "lead" }, data: { afterCaptureLinkSent: true },
+      });
+      mockPrisma.contact.upsert.mockResolvedValueOnce({ id: "contact", lead: { ...captured, afterCaptureLinkSent: true } });
+      await getProcessor()(tap);
+      expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledOnce();
+    } else {
+      expect(mockSendDirectMessageWithButton).toHaveBeenCalledWith(
+        "decrypted_token", "ig_456", "commenter_999", expect.any(String), "Check again", "capturefollow:auto_789",
+      );
+      expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+      expect(mockPrisma.phoneLead.update).not.toHaveBeenCalled();
     }
   });
   it("stops after the second invalid reply", async () => {

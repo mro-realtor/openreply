@@ -1,7 +1,7 @@
 "use client";
 
 import FlowCode from "./flow-code";
-import { isCaptureLink, linkMessages } from "@/lib/capture-defaults";
+import { captureLabels, defaultFollowPrompt, isCaptureLink, linkMessages } from "@/lib/capture-defaults";
 
 /**
  * Campaign Builder
@@ -52,6 +52,9 @@ interface LoadedCampaign {
   followPromptButtonLabel: string | null;
   followUpEnabled: boolean;
   afterCaptureLinkUrl: string | null;
+  afterCaptureRequireFollow: boolean;
+  afterCaptureLinkButtonLabelEs: string | null;
+  afterCaptureLinkButtonLabelEn: string | null;
   afterCaptureMessageEn: string | null;
   afterCaptureMessageEs: string | null;
   followUpMessage: string | null;
@@ -190,6 +193,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     useState("i'm following");
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [afterCaptureLinkUrl, setAfterCaptureLinkUrl] = useState("");
+  const [afterCaptureRequireFollow, setAfterCaptureRequireFollow] = useState(false);
+  const [afterCaptureLinkButtonLabelEs, setAfterCaptureLinkButtonLabelEs] = useState("");
+  const [afterCaptureLinkButtonLabelEn, setAfterCaptureLinkButtonLabelEn] = useState("");
   const [afterCaptureMessageEn, setAfterCaptureMessageEn] = useState("");
   const [afterCaptureMessageEs, setAfterCaptureMessageEs] = useState("");
   const [followUpMessage, setFollowUpMessage] = useState("");
@@ -302,6 +308,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         );
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setAfterCaptureLinkUrl(c.afterCaptureLinkUrl ?? "");
+        setAfterCaptureRequireFollow(c.afterCaptureRequireFollow ?? false);
+        setAfterCaptureLinkButtonLabelEs(c.afterCaptureLinkButtonLabelEs ?? "");
+        setAfterCaptureLinkButtonLabelEn(c.afterCaptureLinkButtonLabelEn ?? "");
         setAfterCaptureMessageEn(c.afterCaptureMessageEn ?? "");
         setAfterCaptureMessageEs(c.afterCaptureMessageEs ?? "");
         setFollowUpMessage(c.followUpMessage ?? "");
@@ -451,12 +460,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
       secondaryButtonLabel: secondaryButtonLabel.trim() || "Open link",
       requireFollow,
-      followPromptMessage: requireFollow ? followPromptMessage.trim() : "",
-      followPromptButtonLabel: requireFollow
+      followPromptMessage: requireFollow || afterCaptureRequireFollow ? followPromptMessage.trim() : "",
+      followPromptButtonLabel: requireFollow || afterCaptureRequireFollow
         ? followPromptButtonLabel.trim() || "i'm following"
         : "",
       followUpEnabled,
       afterCaptureLinkUrl: afterCaptureLinkUrl.trim() || null,
+      afterCaptureRequireFollow,
+      afterCaptureLinkButtonLabelEs: afterCaptureLinkButtonLabelEs.trim() || null,
+      afterCaptureLinkButtonLabelEn: afterCaptureLinkButtonLabelEn.trim() || null,
       afterCaptureMessageEn: afterCaptureMessageEn.trim() || null,
       afterCaptureMessageEs: afterCaptureMessageEs.trim() || null,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
@@ -766,12 +778,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 onToggle={() => setRequireFollow(!requireFollow)}
               />
             </div>
-            {requireFollow && (
+            {(requireFollow || (afterCaptureRequireFollow && afterCaptureLinkUrl.trim())) && (
               <div className="mt-3 space-y-2">
                 <textarea
                   value={followPromptMessage}
                   onChange={(e) => setFollowPromptMessage(e.target.value)}
-                  placeholder="quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over"
+                  placeholder={defaultFollowPrompt}
                   rows={3}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
                   maxLength={1000}
@@ -882,6 +894,25 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
                 </label>
               ))}
+              {afterCaptureLinkUrl.trim() && <>
+                {([
+                  ["English", afterCaptureLinkButtonLabelEn, setAfterCaptureLinkButtonLabelEn, captureLabels.en],
+                  ["Spanish", afterCaptureLinkButtonLabelEs, setAfterCaptureLinkButtonLabelEs, captureLabels.es],
+                ] as const).map(([language, value, setValue, placeholder]) => (
+                  <label key={language} className="block text-xs text-muted">
+                    {language} button label
+                    <input value={value} onChange={(e) => setValue(e.target.value)}
+                      maxLength={20} placeholder={placeholder}
+                      className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
+                  </label>
+                ))}
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={afterCaptureRequireFollow}
+                    onChange={(e) => setAfterCaptureRequireFollow(e.target.checked)} />
+                  Require a follow before sending this link
+                </label>
+                <p className="text-xs text-muted">Uses the follow requirement message and button above. If that requirement is off and the message is blank, the default prompt is used.</p>
+              </>}
             </fieldset>
           </div>
           <div className="mt-3 rounded-lg border border-border p-3">
