@@ -1,5 +1,7 @@
 "use client";
 
+import { isCaptureLink, linkMessages } from "@/lib/capture-defaults";
+
 /**
  * Campaign Builder
  *
@@ -47,6 +49,9 @@ interface LoadedCampaign {
   followPromptMessage: string | null;
   followPromptButtonLabel: string | null;
   followUpEnabled: boolean;
+  afterCaptureLinkUrl: string | null;
+  afterCaptureMessageEn: string | null;
+  afterCaptureMessageEs: string | null;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
   publicReplyEnabled: boolean;
@@ -143,7 +148,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [selectedAccountId, setSelectedAccountId] = useState("");
 
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [isActive, setIsActive] = useState(true);
+  const [isActive, setIsActive] = useState(false);
 
   const [triggerScope, setTriggerScope] = useState<TriggerScope>("specific");
   const [postId, setPostId] = useState<string | null>(null);
@@ -179,6 +184,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [followPromptButtonLabel, setFollowPromptButtonLabel] =
     useState("i'm following");
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
+  const [afterCaptureLinkUrl, setAfterCaptureLinkUrl] = useState("");
+  const [afterCaptureMessageEn, setAfterCaptureMessageEn] = useState("");
+  const [afterCaptureMessageEs, setAfterCaptureMessageEs] = useState("");
   const [followUpMessage, setFollowUpMessage] = useState("");
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
 
@@ -286,6 +294,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           c.followPromptButtonLabel ?? "i'm following"
         );
         setFollowUpEnabled(c.followUpEnabled ?? false);
+        setAfterCaptureLinkUrl(c.afterCaptureLinkUrl ?? "");
+        setAfterCaptureMessageEn(c.afterCaptureMessageEn ?? "");
+        setAfterCaptureMessageEs(c.afterCaptureMessageEs ?? "");
         setFollowUpMessage(c.followUpMessage ?? "");
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
       })
@@ -405,6 +416,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError("Your opening DM needs a message and a button label.");
 
+    if (afterCaptureLinkUrl.trim() && !isCaptureLink(afterCaptureLinkUrl.trim()))
+      return setError("Use an HTTP or HTTPS link after phone capture.");
+
     setSaving(true);
 
     const payload = {
@@ -435,6 +449,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         ? followPromptButtonLabel.trim() || "i'm following"
         : "",
       followUpEnabled,
+      afterCaptureLinkUrl: afterCaptureLinkUrl.trim() || null,
+      afterCaptureMessageEn: afterCaptureMessageEn.trim() || null,
+      afterCaptureMessageEs: afterCaptureMessageEs.trim() || null,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
       isActive: activeValue,
@@ -627,11 +644,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             ))}
           <button
             type="button"
-            onClick={() => handleSubmit(mode === "new" ? true : isActive)}
+            onClick={() => handleSubmit(isActive)}
             disabled={saving}
             className="rounded-lg bg-accent px-5 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
-            {saving ? "Saving…" : mode === "new" ? "Go Live" : "Save changes"}
+            {saving ? "Saving…" : mode === "new" ? "Save paused" : "Save changes"}
           </button>
         </div>
       </div>
@@ -834,6 +851,24 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             <p className="text-xs text-muted">
               {"{link}"} inserts the tracked link; {"{username}"} personalizes.
             </p>
+            <fieldset className="space-y-2 border-t border-border pt-3">
+              <legend className="text-sm font-medium">Link to send after phone captured</legend>
+              <p className="text-xs text-muted">Optional. Enable phone capture in Settings to send this after confirmation.</p>
+              <input type="url" aria-label="Link after phone capture" placeholder="https://yourlink.com/offer"
+                value={afterCaptureLinkUrl} onChange={(e) => setAfterCaptureLinkUrl(e.target.value)}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm" />
+              {afterCaptureLinkUrl.trim() && ([
+                ["English", afterCaptureMessageEn, setAfterCaptureMessageEn, linkMessages.en],
+                ["Spanish", afterCaptureMessageEs, setAfterCaptureMessageEs, linkMessages.es],
+              ] as const).map(([language, value, setValue, placeholder]) => (
+                <label key={language} className="block text-xs text-muted">
+                  {language} message
+                  <textarea value={value} onChange={(e) => setValue(e.target.value)}
+                    maxLength={640} placeholder={placeholder}
+                    className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
+                </label>
+              ))}
+            </fieldset>
           </div>
           <div className="mt-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">

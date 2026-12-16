@@ -19,12 +19,12 @@ export interface KeywordMatchResult {
  */
 export function stripSpecialCharacters(text: string): string {
   // Remove emoji ranges and other special unicode chars
-  return text
+  return text.normalize("NFD").replace(/\p{M}/gu, "")
     .replace(
       /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}-\u{FE0F}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{200D}\u{20E3}]/gu,
       ""
     )
-    .replace(/[^\w\s]/g, " ")
+    .replace(/[^\p{L}\p{N}_\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -59,13 +59,7 @@ export function matchKeywords(
     if (!cleanedKeyword) continue;
 
     if (wholeWordMatch) {
-      // Build a regex for whole-word matching
-      const escapedKeyword = cleanedKeyword.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        "\\$&"
-      );
-      const regex = new RegExp(`\\b${escapedKeyword}\\b`, "i");
-      if (regex.test(cleanedText)) {
+      if ((" " + cleanedText + " ").includes(" " + cleanedKeyword + " ")) {
         return { matched: true, matchedKeyword: keyword };
       }
     } else {

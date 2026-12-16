@@ -1,3 +1,4 @@
+import { handedOff } from "@/lib/capture";
 import { prisma } from "@/lib/db/client";
 import { releaseWorkspaceDMReservation, reserveWorkspaceDMSend } from "@/lib/billing/usage";
 import { sendDirectMessage, sendDirectMessageWithAttachment, sendDirectMessageWithLinkButton, sendDirectMessageWithQuickReplies } from "@/lib/meta/client";
@@ -159,7 +160,7 @@ async function deliverStep(id: string) {
       },
       select: { id: true },
     });
-    if (!stillSending) {
+    if (!stillSending || await handedOff(account.id, recipientId)) {
       await releaseWorkspaceDMReservation(sequence.workspaceId, usage.periodStart);
       await finish("CANCELLED", "Sequence or campaign was stopped");
       return;

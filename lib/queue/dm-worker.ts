@@ -1,3 +1,12 @@
+import { buildLinkButtons } from "@/lib/link-buttons";
+import {
+  armInstagram,
+  handedOff,
+  instagramReply,
+  facebookReply,
+} from "@/lib/capture";
+import { postContact } from "@/lib/contact-webhook";
+import { isInstagramWindowOpen } from "@/lib/sequences/rules";
 import { Worker, type Job } from "bullmq";
 import {
   getDMQueue,
@@ -77,21 +86,6 @@ type WorkerTrackedLink = {
   label: string | null;
   destinationUrl: string;
 };
-
-/**
- * Build the tappable link buttons for a DM. The first link uses the campaign's
- * `linkButtonLabel`; each additional link uses its own stored `label`. Capped at
- * Meta's 3-button limit for a button template.
- */
-function buildLinkButtons(
-  trackedLinks: WorkerTrackedLink[],
-  primaryLabel: string | null
-): { title: string; url: string }[] {
-  return trackedLinks.slice(0, 3).map((link, index) => ({
-    url: buildTrackedUrl(link.slug),
-    title: (index === 0 ? primaryLabel : link.label) || link.label || "Open link",
-  }));
-}
 
 /**
  * Fallback text when Meta rejects the button template: render the primary link
@@ -211,6 +205,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       },
     },
     include: {
+      captureSettings: { select: { enabled: true } },
       instagramAccount: true,
       workspace: true,
       trackedLinks: {
@@ -226,6 +221,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   });
 
   for (const automation of automations) {
+    if (await handedOff(automation.instagramAccountId, commenterId)) return;
     if (!matchesCommentTrigger(automation, mediaId)) continue;
     // "Any word" campaigns fire on every comment; otherwise require a keyword hit.
     const matchResult = automation.matchAnyWord
@@ -639,6 +635,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         );
       }
 
+      if (automation.captureSettings?.enabled && !useOpeningDm && !sendFollowPrompt) {
+        await armInstagram(automation, commenterId, commenterName, matchResult.matchedKeyword, mediaId);
+      }
+
       await prisma.dmLog.update({
         where: {
           automationId_commentId: {
@@ -648,6 +648,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         },
         data: {
           status: "SENT",
+          sourceMediaId: mediaId,
           dmSentAt: new Date(),
           errorMessage: null,
         },
@@ -693,6 +694,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   const automation = await prisma.automation.findFirst({
     where: { id: automationId, isActive: true },
     include: {
+      captureSettings: { select: { enabled: true } },
       instagramAccount: true,
       workspace: true,
       trackedLinks: {
@@ -710,6 +712,20 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
+  if (await handedOff(automation.instagramAccountId, userId)) return;
+  let interactionAt = job.data.interactionAt;
+  if (fallback) {
+    const contact = await prisma.contact.findUnique({
+      where: {
+        instagramAccountId_recipientId: {
+          instagramAccountId: automation.instagramAccountId,
+          recipientId: userId,
+        },
+      },
+    });
+    interactionAt = contact?.lastInteractionAt?.getTime();
+  }
+  if (!isInstagramWindowOpen(interactionAt, Date.now())) return;
   // Duplicate sends are enabled: every button tap re-sends the reveal
   // instead of only firing once per person.
   const dedupeId = `reveal:${userId}`;
@@ -728,8 +744,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
   // Personalize {username} from the opening DM log for this user, if present.
   const openingLog = await prisma.dmLog.findFirst({
-    where: { automationId: automation.id, commenterId: userId },
-    select: { commenterName: true },
+    where: { automationId: automation.id, commenterId: userId, commentId: { not: dedupeId } },
+    orderBy: { createdAt: "desc" },
+    select: { commenterName: true, matchedKeyword: true, sourceMediaId: true },
   });
   const commenterName = openingLog?.commenterName ?? null;
 
@@ -809,7 +826,10 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The
     // deterministic job id dedupes repeat button taps to one follow-up per user.
-    if (automation.sequenceId && !fallback) {
+    if (automation.captureSettings?.enabled) {
+      await armInstagram(automation, userId, commenterName,
+        openingLog?.matchedKeyword ?? null, openingLog?.sourceMediaId ?? automation.postId);
+    } else if (automation.sequenceId && !fallback) {
       await enrollInSequence(automation, userId, commenterName, job.data.interactionAt)
         .catch((error) => console.error("[DM Worker] Sequence enrollment failed:", formatError(error)));
     } else if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
@@ -820,6 +840,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
         {
           instagramAccountId: automation.instagramAccount.instagramId,
           userId,
+          interactionAt,
           automationId: automation.id,
           commenterName,
         },
@@ -908,6 +929,11 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
     return;
   }
 
+  if (
+    !isInstagramWindowOpen(job.data.interactionAt, Date.now()) ||
+    (await handedOff(automation.instagramAccountId, userId))
+  )
+    return;
   let accessToken: string;
   try {
     accessToken = decryptToken(automation.instagramAccount.accessToken);
@@ -943,14 +969,19 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId, interactionAt, quickReplyPayload } = job.data;
-  const account = await prisma.instagramAccount.findUnique({ where: { instagramId: instagramAccountId }, select: { id: true } });
-  if (account && interactionAt) {
-    await prisma.contact.upsert({
-      where: { instagramAccountId_recipientId: { instagramAccountId: account.id, recipientId: senderId } },
-      create: { instagramAccountId: account.id, recipientId: senderId, customFields: { lastMessage: messageText }, lastInteractionAt: new Date(interactionAt) },
-      update: { customFields: { lastMessage: messageText }, lastInteractionAt: new Date(interactionAt) },
-    });
+  if (
+    await instagramReply(
+      instagramAccountId,
+      senderId,
+      messageId,
+      messageText,
+      interactionAt
+    )
+  ) {
+    await cancelOnReply(instagramAccountId, senderId, interactionAt);
+    return;
   }
+  if (!isInstagramWindowOpen(interactionAt, Date.now())) return;
   if (quickReplyPayload) {
     const routed = await routeSequenceQuickReply(instagramAccountId, senderId, quickReplyPayload, interactionAt ?? 0);
     if (routed.length) await cancelOnReply(instagramAccountId, senderId, interactionAt, routed);
@@ -968,6 +999,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       instagramAccount: { instagramId: instagramAccountId },
     },
     include: {
+      captureSettings: { select: { enabled: true } },
       instagramAccount: true,
       workspace: true,
       trackedLinks: {
@@ -1136,7 +1168,9 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
         // The link has been delivered, so the appreciation follow-up applies
         // here exactly as it does after a button tap. Not scheduled behind the
         // follow prompt — no link went out yet in that branch.
-        if (automation.sequenceId) {
+        if (automation.captureSettings?.enabled) {
+          await armInstagram(automation, senderId, commenterName, matchResult.matchedKeyword, null);
+        } else if (automation.sequenceId) {
           await enrollInSequence(automation, senderId, commenterName, interactionAt)
             .catch((error) => console.error("[DM Worker] Sequence enrollment failed:", formatError(error)));
         } else if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
@@ -1145,6 +1179,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
             {
               instagramAccountId: automation.instagramAccount.instagramId,
               userId: senderId,
+              interactionAt,
               automationId: automation.id,
               commenterName,
             },
@@ -1207,6 +1242,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 }
 
 async function processJob(job: Job<DmQueueJob>): Promise<void> {
+  if ("leadId" in job.data) return postContact(job.data.leadId);
+  if ("pageId" in job.data) return facebookReply(job.data.pageId,job.data.eventId);
   if (job.name === POSTBACK_JOB_NAME) {
     return processPostback(job as Job<ProcessPostbackJob>);
   }
