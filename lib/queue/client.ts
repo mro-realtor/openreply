@@ -49,6 +49,7 @@ export interface ProcessPostbackJob {
 // Enqueued with a delay (followUpDelayMinutes) so it can fire later, not just
 // immediately.
 export interface ProcessFollowUpJob {
+  interactionAt?: number;
   instagramAccountId: string;
   userId: string;
   automationId: string;
@@ -67,6 +68,8 @@ export interface ProcessMessageJob {
 }
 
 export type DmQueueJob =
+  | { leadId: string; instagramAccountId?: never }
+  | { pageId: string; eventId: string; instagramAccountId?: never }
   | ProcessCommentJob
   | ProcessPostbackJob
   | ProcessFollowUpJob

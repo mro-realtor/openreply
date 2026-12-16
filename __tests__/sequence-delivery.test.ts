@@ -14,7 +14,7 @@ const { enrollment, send, sendQuickReply, usage } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/db/client", () => ({
-  prisma: { sequenceEnrollment: enrollment, sequence: { findFirst: async () => ({ id: "seq", steps }) } },
+  prisma: { phoneLead: { findFirst: async () => null }, sequenceEnrollment: enrollment, sequence: { findFirst: async () => ({ id: "seq", steps }) } },
 }));
 vi.mock("@/lib/meta/client", () => ({ sendDirectMessage: send, sendDirectMessageWithQuickReplies: sendQuickReply }));
 vi.mock("@/lib/meta/oauth", () => ({ decryptToken: () => "token" }));

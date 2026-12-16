@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isCaptureLink } from "@/lib/capture-defaults";
 import { z } from "zod";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
@@ -14,6 +15,12 @@ import {
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
 export const dynamic = "force-dynamic";
+
+const captureLinkFields = {
+  afterCaptureLinkUrl: z.string().trim().refine(isCaptureLink, "Use an HTTP or HTTPS link").nullish(),
+  afterCaptureMessageEn: z.string().trim().max(640).nullish(),
+  afterCaptureMessageEs: z.string().trim().max(640).nullish(),
+};
 
 const createAutomationSchema = z
   .object({
@@ -33,6 +40,7 @@ const createAutomationSchema = z
     openingDmButtonLabel: z.string().max(64).optional().nullable(),
     linkButtonLabel: z.string().max(20).optional().nullable(),
     requireFollow: z.boolean().optional().default(false),
+    ...captureLinkFields,
     followPromptMessage: z.string().max(1000).optional().nullable(),
     followPromptButtonLabel: z.string().max(20).optional().nullable(),
     followUpEnabled: z.boolean().optional().default(false),
@@ -58,7 +66,7 @@ const createAutomationSchema = z
       .optional()
       .nullable(),
     secondaryButtonLabel: z.string().max(20).optional().nullable(),
-    isActive: z.boolean().optional().default(true),
+    isActive: z.boolean().optional().default(false),
     wholeWordMatch: z.boolean().optional().default(true),
   })
   // A campaign must target a specific post, any post, or the next reel.
@@ -107,6 +115,7 @@ const updateAutomationSchema = z.object({
   openingDmButtonLabel: z.string().max(64).optional().nullable(),
   linkButtonLabel: z.string().max(20).optional().nullable(),
   requireFollow: z.boolean().optional(),
+  ...captureLinkFields,
   followPromptMessage: z.string().max(1000).optional().nullable(),
   followPromptButtonLabel: z.string().max(20).optional().nullable(),
   followUpEnabled: z.boolean().optional(),
@@ -427,6 +436,9 @@ export async function POST(request: NextRequest) {
         : null,
       linkButtonLabel: parsed.data.linkButtonLabel || null,
       requireFollow: parsed.data.requireFollow,
+      afterCaptureLinkUrl: parsed.data.afterCaptureLinkUrl,
+      afterCaptureMessageEn: parsed.data.afterCaptureMessageEn,
+      afterCaptureMessageEs: parsed.data.afterCaptureMessageEs,
       followPromptMessage: parsed.data.requireFollow
         ? parsed.data.followPromptMessage || null
         : null,

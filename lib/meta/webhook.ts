@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "crypto";
+import { verify } from "../webhook-signature";
 
 export function verifyWebhookSignature(
   payload: string,
@@ -21,15 +21,7 @@ export function verifyWebhookSignature(
     );
   }
 
-  return secrets.some((secret) => {
-    const expected =
-      "sha256=" + createHmac("sha256", secret).update(payload).digest("hex");
-    try {
-      return timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
-    } catch {
-      return false;
-    }
-  });
+  return secrets.some((secret) => verify(secret, payload, signature));
 }
 
 export interface WebhookCommentEvent {

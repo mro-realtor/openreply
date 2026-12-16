@@ -17,6 +17,9 @@ const {
   mockReleaseWorkspaceDMReservation,
 } = vi.hoisted(() => ({
   mockPrisma: {
+    sequenceEnrollment: {updateMany:vi.fn()},
+    phoneLead: {update:vi.fn(),findFirst:vi.fn(),createMany:vi.fn(),updateMany:vi.fn()},
+    contact: {findUnique:vi.fn(),upsert:vi.fn(),updateMany:vi.fn()},
     automation: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -202,7 +205,7 @@ function createMockPostbackJob(
 ) {
   return {
     name: "process-postback",
-    data,
+    data: {interactionAt:Date.now(),...data},
     id: "postback_job_001",
     attemptsMade: 0,
   };
@@ -210,6 +213,8 @@ function createMockPostbackJob(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockPrisma.contact.findUnique.mockResolvedValue({lastInteractionAt:new Date()});
+  mockPrisma.contact.upsert.mockResolvedValue({id:"contact"});
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -288,6 +293,7 @@ describe("DM Worker — Full Pipeline", () => {
         instagramAccount: { instagramId: "ig_456" },
       },
       include: {
+        captureSettings: {select:{enabled:true}},
         instagramAccount: true,
         workspace: true,
         trackedLinks: {
@@ -902,7 +908,7 @@ describe("DM Worker — explicit trigger scope", () => {
   function createMockMessageJob(data: Record<string, unknown> = {}) {
     return {
       name: "process-message",
-      data: { instagramAccountId: "ig_456", messageId: "mid_abc", messageText: "can I get the LINK?", senderId: "commenter_999", ...data },
+      data: { interactionAt:Date.now(), instagramAccountId: "ig_456", messageId: "mid_abc", messageText: "can I get the LINK?", senderId: "commenter_999", ...data },
       id: "message_job_001",
       attemptsMade: 0,
     };
@@ -949,5 +955,164 @@ describe("DM Worker — explicit trigger scope", () => {
     const processor = getProcessor();
     await processor(createMockMessageJob());
     expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Phone capture worker", () => {
+  const config = {
+    enabled: true,
+    language: "es",
+    askEs: "¿Tu número?",
+    confirmEs: "¡Gracias!",
+    url: "https://example.org/hook",
+  };
+  const message = {
+    id: "reply",
+    attemptsMade: 0,
+    name: "process-message",
+    data: {
+      instagramAccountId: "ig_456",
+      senderId: "commenter_999",
+      messageText: "619.665.0511",
+      messageId: "m2",
+      interactionAt: Date.now(),
+    },
+  };
+  const lead = {
+    id: "lead",
+    automationId: mockAutomation.id,
+    state: "waiting",
+    openedAt: new Date(Date.now() - 10000),
+  };
+  it("arms only after the opening button, follow gate and tracked reveal", async () => {
+    const automation = {
+      ...mockAutomation,
+      captureSettings: config,
+      openingDmEnabled: true,
+      openingDmMessage: "Ready?",
+      openingDmButtonLabel: "Continue",
+      requireFollow: true,
+      followPromptMessage: "Please follow",
+      trackedLinks: [{ slug: "guide", label: "Guide", destinationUrl: "https://example.org" }],
+    };
+    mockPrisma.automation.findMany.mockResolvedValueOnce([automation]);
+    mockPrisma.automation.findFirst.mockResolvedValue(automation);
+    await getProcessor()(createMockJob());
+    expect(mockSendPrivateReplyWithButton).toHaveBeenCalledWith(
+      "decrypted_token", "ig_456", "comment_555", "Ready?", "Continue", "followcheck:auto_789",
+    );
+    const tap = createMockPostbackJob({
+      instagramAccountId: "ig_456", userId: "commenter_999", payload: "followcheck:auto_789",
+    });
+    mockGetUserFollowStatus.mockResolvedValueOnce(false);
+    await getProcessor()(tap);
+    expect(mockSendDirectMessageWithButton.mock.calls[0][3]).toBe("Please follow");
+    expect(mockPrisma.phoneLead.createMany).not.toHaveBeenCalled();
+    mockPrisma.dmLog.findFirst.mockResolvedValueOnce({ matchedKeyword: "LINK", sourceMediaId: "media_101" });
+    await getProcessor()(tap);
+    expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledBefore(mockPrisma.phoneLead.createMany);
+    expect(mockPrisma.phoneLead.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          contactId: "contact",
+          recipientId: "commenter_999",
+          automationId: "auto_789",
+          keyword: "LINK",
+          mediaId: "media_101",
+        },
+      ],
+      skipDuplicates: true,
+    });
+  });
+  it("persists the handoff and webhook before confirmation, suppresses repeat deliveries", async () => {
+    mockPrisma.contact.upsert
+      .mockResolvedValueOnce({ id: "contact", lead })
+      .mockResolvedValueOnce({
+        id: "contact",
+        lead: { ...lead, handoff: true },
+      });
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      captureSettings: config,
+    });
+    mockPrisma.phoneLead.updateMany.mockResolvedValue({ count: 1 });
+    await getProcessor()(message);
+    await getProcessor()(message);
+    expect(mockPrisma.phoneLead.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          handoff: true,
+          phone: "+16196650511",
+          webhookPending: true,
+          reply: "619.665.0511",
+        }),
+      }),
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "¡Gracias!",
+    );
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["https://example.org/guide", 0, true],
+    [null, 0, false],
+    ["https://example.org/guide", 86400000, false],
+    ["javascript:alert(1)", 0, false],
+  ] as const)("handles capture URL %s at age %i", async (url, age, sent) => {
+    mockPrisma.contact.upsert.mockResolvedValueOnce({
+      id: "contact", lead: { ...lead, openedAt: new Date(0) },
+    });
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({
+      captureSettings: config, afterCaptureLinkUrl: url, afterCaptureMessageEs: "Tu guía",
+    });
+    mockPrisma.phoneLead.updateMany.mockResolvedValue({ count: 1 });
+    await getProcessor()({ ...message, data: { ...message.data, interactionAt: Date.now() - age } });
+    if (sent) {
+      expect(mockSendDirectMessage).toHaveBeenCalledBefore(mockSendDirectMessageWithLinkButton);
+      expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledExactlyOnceWith(
+        "decrypted_token", "ig_456", "commenter_999", "Tu guía", [{ title: "Abrir enlace", url }],
+      );
+      expect(mockPrisma.phoneLead.update).toHaveBeenCalledWith({
+        where: { id: "lead" }, data: { afterCaptureLinkSent: true },
+      });
+    } else {
+      expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+      if (age) expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    }
+  });
+  it("stops after the second invalid reply", async () => {
+    mockPrisma.contact.upsert
+      .mockResolvedValueOnce({ id: "contact", lead })
+      .mockResolvedValueOnce({
+        id: "contact",
+        lead: { ...lead, state: "retry", messageId: "m1" },
+      });
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      captureSettings: config,
+    });
+    mockPrisma.phoneLead.updateMany.mockResolvedValue({ count: 1 });
+    for (const messageId of ["m1", "m2"])
+      await getProcessor()({
+        ...message,
+        data: { ...message.data, messageText: "no", messageId },
+      });
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "¿Tu número?",
+    );
+    expect(mockPrisma.phoneLead.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ state: "stopped" }),
+      }),
+    );
+  });
+  it("skips comments after handoff", async () => {
+    mockPrisma.phoneLead.findFirst.mockResolvedValueOnce({ id: "lead" });
+    await getProcessor()(createMockJob());
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
   });
 });

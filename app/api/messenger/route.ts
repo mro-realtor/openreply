@@ -1,8 +1,10 @@
+import { arm } from "@/lib/capture";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { getCurrentWorkspaceContext, canManageWorkspace } from "@/lib/workspace-access";
-import { encryptToken, decryptToken } from "@/lib/meta/oauth";
+import { sendPageReply } from "@/lib/messenger/send";
+import { encryptToken } from "@/lib/meta/oauth";
 import { getMetaGraphApiVersion } from "@/lib/env";
 import { isInstagramWindowOpen } from "@/lib/sequences/rules";
 
@@ -49,7 +51,7 @@ export async function PATCH(request: Request) {
   const input = reply.safeParse(await request.json().catch(() => null));
   if (!input.success) return NextResponse.json({ error: "A Page, contact, and message are required" }, { status: 400 });
   const { pageId, recipientId, text } = input.data;
-  const page = await prisma.messengerPage.findFirst({ where: { id: pageId, workspaceId: context.workspaceId } });
+  const page = await prisma.messengerPage.findFirst({ where: { id: pageId, workspaceId: context.workspaceId }, include: { captureSettings: true } });
   if (!page) return NextResponse.json({ error: "Page unavailable" }, { status: 404 });
   const inbound = await prisma.messengerEvent.findFirst({
     where: { pageId, recipientId, kind: "MESSAGE" }, orderBy: { receivedAt: "desc" },
@@ -58,19 +60,9 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "The contact needs to message this Page within 24 hours." }, { status: 409 });
   }
   try {
-    const response = await fetch(`https://graph.facebook.com/${getMetaGraphApiVersion()}/${pageId}/messages`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${decryptToken(page.accessToken)}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ recipient: { id: recipientId }, messaging_type: "RESPONSE", message: { text } }),
-    });
-    if (!response.ok) return NextResponse.json({ error: "Meta rejected the send. Check Page permissions and the token." }, { status: 502 });
-    const result = await response.json() as { message_id?: string };
-    if (result.message_id) {
-      await prisma.messengerEvent.createMany({
-        data: [{ pageId, recipientId, eventId: result.message_id, receivedAt: new Date(), kind: "OUTBOUND", text }],
-        skipDuplicates: true,
-      }).catch(() => console.error("[Messenger] Meta accepted a reply but history could not be saved"));
-    }
+    const sent = await sendPageReply(pageId, page.accessToken, recipientId, text);
+    if (!sent) return NextResponse.json({ error: "Meta rejected the send. Check Page permissions and the token." }, { status: 502 });
+    if (page.captureSettings?.enabled) await arm(recipientId, { pageId });
     return NextResponse.json({ success: true });
   } catch {
     return NextResponse.json({ error: "Delivery could not be confirmed" }, { status: 502 });

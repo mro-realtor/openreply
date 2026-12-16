@@ -128,6 +128,7 @@ model WorkspaceInvitation {
 }
 
 model InstagramAccount {
+  captureSettings CaptureSettings?
   id                String   @id @default(cuid())
   workspaceId       String
   instagramId       String   @unique
@@ -151,6 +152,7 @@ model InstagramAccount {
 }
 
 model Contact {
+  lead PhoneLead?
   id                 String   @id @default(cuid())
   instagramAccountId String
   recipientId        String
@@ -189,6 +191,7 @@ model FollowerSnapshot {
 }
 
 model Automation {
+  captureSettings CaptureSettings?
   id                 String   @id @default(cuid())
   workspaceId        String
   instagramAccountId String
@@ -214,6 +217,9 @@ model Automation {
   followPromptButtonLabel String?
   sequenceId      String?
   followUpEnabled Boolean @default(false)
+  afterCaptureLinkUrl String?
+  afterCaptureMessageEn String?
+  afterCaptureMessageEs String?
   followUpMessage String?
   // Minutes to wait after the link is delivered before sending the follow-up.
   // 0 sends it right away.
@@ -221,7 +227,7 @@ model Automation {
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
-  isActive       Boolean @default(true)
+  isActive       Boolean @default(false)
   wholeWordMatch Boolean @default(true)
   reportShareSlug    String? @unique
   reportShareEnabled Boolean @default(true)
@@ -306,6 +312,7 @@ model DmLog {
   commenterName String?
   commentText   String
   commentId     String
+  sourceMediaId String?
   matchedKeyword String?
   status        DmStatus @default(PENDING)
   attempts      Int      @default(0)
@@ -467,6 +474,8 @@ enum OperationalEventLevel {
 }
 
 model MessengerPage {
+  captureSettings CaptureSettings?
+  leads PhoneLead[]
   id          String @id
   workspaceId String
   name        String
@@ -513,4 +522,48 @@ model InboxThreadNote {
   thread InboxThreadState @relation(fields: [workspaceId, threadKey], references: [workspaceId, threadKey], onDelete: Cascade)
 
   @@index([workspaceId, threadKey, createdAt])
+}
+
+model CaptureSettings {
+  id String @id @default(cuid())
+  accountId String? @unique
+  pageId String? @unique
+  automationId String? @unique
+  account InstagramAccount? @relation(fields:[accountId],references:[id],onDelete:Cascade)
+  page MessengerPage? @relation(fields:[pageId],references:[id],onDelete:Cascade)
+  automation Automation? @relation(fields:[automationId],references:[id],onDelete:Cascade)
+  enabled Boolean @default(false)
+  language String @default("en")
+  confirmEn String?
+  confirmEs String?
+  askEn String?
+  askEs String?
+  url String?
+  secret String?
+}
+
+model PhoneLead {
+  id String @id @default(cuid())
+  contactId String? @unique
+  contact Contact? @relation(fields:[contactId],references:[id],onDelete:Cascade)
+  pageId String?
+  page MessengerPage? @relation(fields:[pageId],references:[id],onDelete:Cascade)
+  recipientId String
+  automationId String?
+  keyword String?
+  mediaId String?
+  state String @default("waiting")
+  handoff Boolean @default(false)
+  phone String?
+  reply String?
+  messageId String?
+  openedAt DateTime @default(now())
+  repliedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  afterCaptureLinkUrl String?
+  afterCaptureLinkSent Boolean?
+  webhookPending Boolean @default(false)
+  @@unique([pageId,recipientId])
+  @@index([webhookPending])
 }

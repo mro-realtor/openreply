@@ -114,3 +114,48 @@ If OpenReply is useful to you, star it. It is the simplest way to help the proje
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Phone capture, Contacts and webhooks (Phase 1)
+
+New campaigns start paused. Capture is off by default. Keyword matching ignores accents and case, so `GUÍA` matches `guia`. Whole-word matching still excludes `guiado`.
+
+1. Save an Instagram campaign with a message asking for a US phone number. Put the question in the main reveal DM. The optional opening button, follow prompt and tracked reveal links work as usual.
+2. As an owner or admin, go to **Settings → Phone capture and webhooks**. Expand the campaign, enable capture, select English or Spanish, and optionally customize both confirmations and re-asks. Blank messages use the displayed defaults. Save, then activate the campaign.
+3. Capture starts after the reveal succeeds and replaces sequence enrollment and delayed follow-up. Only an inbound reply advances capture. In the campaign editor, optionally set **Link to send after phone captured** to an HTTP or HTTPS URL. The link button follows the confirmation within the same 24-hour window. The capture language selects the English or Spanish message, with defaults for blank text. Clear the URL to disable it. For Facebook Messenger, enable capture on the Page and send the opening question manually from OpenReply. Every manual Page reply can start capture for a contact who has yet to provide a number.
+4. The first invalid reply gets one gentle re-ask. A second invalid reply ends that attempt. A valid US number is saved in E.164 format. The parser excludes 555 exchanges and non-US numbers. A confirmation is attempted once and the account hands that person off to a human. The worker skips subsequent automated DMs for that contact. Automated replies require a user interaction less than 24 hours old. A stale valid reply can be recorded silently. No broadcasts are scheduled.
+5. Open **Contacts** to search captured leads or download the filtered CSV. The list and export are scoped to your workspace. Usernames, keywords and source media are included when available. Treat the export as personal data. Spreadsheet formula prefixes, including the plus sign on phone numbers, are escaped with a leading apostrophe.
+
+### EasyPanel deployment
+
+No new OpenReply environment variables are required. Check that the web and worker services use the same `DATABASE_URL`, `REDIS_URL` and existing `ENCRYPTION_KEY` (32 bytes encoded as 64 hex characters). Keep the key stable. Confirm that the Meta app subscribes to incoming messages for the connected accounts.
+
+1. Build the new images with the updated lockfile and generated Prisma client. In the **web** container with the new migration files, run `npx prisma migrate deploy`.
+2. Redeploy **web and worker**. Migration `20261215000000_phone_capture` adds capture settings and lead records and changes the default for new automations. Existing activation states are preserved.
+3. Configure optional public HTTPS endpoints under **Settings → Phone capture and webhooks**. Supply a shared secret when setting or changing a URL. Secrets are encrypted with the existing key and never returned to the form. Leave the masked field empty to keep the secret. Clearing the URL removes that webhook. A campaign override replaces both account values.
+
+### Verify deliveries in n8n
+
+The webhook includes the captured campaign’s `afterCaptureLinkUrl` (null when unset) and `afterCaptureLinkSent` (true on successful send, false if skipped or failed, null if delivery remained unknown after a worker interruption). The worker checks for new captures every ten seconds. BullMQ retries unsuccessful POSTs up to five total attempts with exponential backoff starting at 30 seconds. Redirects and private destinations are blocked. Return a 2xx response on success. Deduplicate by the JSON contact `id` before triggering downstream actions.
+
+Use a POST Webhook node with **Raw Body** enabled and binary property `data`. In a self-hosted n8n Code node running once for all items, allow the built-in `crypto` module and provide the shared secret securely as `OPENREPLY_WEBHOOK_SECRET` in the n8n environment. The Code node must have access to that variable. Verify before processing or acknowledging the request. Use the original bytes, including any whitespace.
+
+```js
+const crypto = require('crypto');
+const raw = await this.helpers.getBinaryDataBuffer(0, 'data');
+const headers = $input.first().json.headers;
+const signature = headers['x-openreply-signature'] || '';
+const timestamp = Number(headers['x-openreply-timestamp']);
+const secret = $env.OPENREPLY_WEBHOOK_SECRET;
+if (!secret || !Number.isSafeInteger(timestamp) ||
+    Math.abs(Date.now() / 1000 - timestamp) > 300 ||
+    !/^sha256=[a-f0-9]{64}$/.test(signature)) {
+  throw new Error('Invalid webhook headers');
+}
+const expected = crypto.createHmac('sha256', secret).update(raw).digest();
+if (!crypto.timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) {
+  throw new Error('Invalid webhook signature');
+}
+return [{ json: JSON.parse(raw.toString('utf8')) }];
+```
+
+The timestamp is Unix time in seconds. Only the body is signed, so the timestamp check alone cannot prevent replay. Keep the contact ID deduplication step.

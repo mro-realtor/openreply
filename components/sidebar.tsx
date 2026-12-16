@@ -8,11 +8,11 @@ const primaryItems = [
   { label: "Home", href: "/dashboard", icon: "⌂" },
   { label: "Automation", href: "/automations", icon: "✳" },
   { label: "Inbox", href: "/inbox", icon: "▤" },
+  { label: "Contacts", href: "/contacts", icon: "♙" },
   { label: "Settings", href: "/settings", icon: "⚙" },
 ] as const;
 
 const unavailableItems = [
-  { label: "Contacts", icon: "♙" },
   { label: "AI Automation", icon: "AI" },
   { label: "Broadcasts", icon: "➤" },
 ] as const;

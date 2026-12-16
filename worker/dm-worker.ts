@@ -1,3 +1,4 @@
+import { queueCaptures } from "@/lib/capture";
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
@@ -52,7 +53,11 @@ setTimeout(() => void poll(), 10_000);
 const pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS);
 
 let sequenceSweep: Promise<void> | undefined;
+let captureSweep: Promise<void> | undefined;
 const sequenceTimer = setInterval(() => {
+  captureSweep ??= queueCaptures()
+    .catch(() => console.error("[DM Worker] Contact webhook enqueue failed"))
+    .finally(() => { captureSweep = undefined; });
   sequenceSweep ??= deliverDueSequenceSteps()
     .catch((error) => console.error("[DM Worker] Sequence sweep failed:", error.message))
     .finally(() => { sequenceSweep = undefined; });
@@ -63,7 +68,7 @@ async function shutdown(signal: string) {
   clearInterval(heartbeatTimer);
   clearInterval(pollTimer);
   clearInterval(sequenceTimer);
-  await Promise.all([worker.close(), sequenceSweep]);
+  await Promise.all([worker.close(), sequenceSweep, captureSweep]);
   process.exit(0);
 }
 
