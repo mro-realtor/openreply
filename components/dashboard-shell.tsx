@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Sidebar from "@/components/sidebar";
 import TopBar from "@/components/top-bar";
+import MobileNavigation from "@/components/mobile-navigation";
 
 interface DashboardShellProps {
   children: React.ReactNode;
@@ -37,11 +38,12 @@ export default function DashboardShell({
         />
 
         <main className="flex-1 overflow-y-auto">
-          <div className="px-4 lg:px-8 py-5 sm:py-6 max-w-7xl mx-auto">
+          <div className="mx-auto max-w-7xl px-4 py-5 pb-24 sm:py-6 sm:pb-24 lg:px-8 lg:pb-6">
             {children}
           </div>
         </main>
       </div>
+      <MobileNavigation />
     </div>
   );
 }

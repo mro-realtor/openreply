@@ -163,7 +163,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
   const [keywordText, setKeywordText] = useState("");
-  const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
+  const dmTriggerEnabled = triggerScope === "general";
 
   const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
   const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
@@ -266,7 +266,6 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setPostUrl(c.postUrl);
         setMatchMode(c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
-        setDmTriggerEnabled(generalDm);
         setPublicReplyEnabled(generalDm ? false : c.publicReplyEnabled);
         setPublicReplyMessages(
           c.publicReplyMessages?.length
@@ -393,7 +392,6 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   function selectTriggerScope(scope: TriggerScope) {
     setTriggerScope(scope);
     const generalDm = scope === "general";
-    setDmTriggerEnabled(generalDm);
     if (generalDm) {
       setPostId(null); setPostUrl(null); setPostThumb(null); setPostCaption("");
       setPublicReplyEnabled(false); setOpeningDmEnabled(false);
