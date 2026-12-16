@@ -26,6 +26,14 @@ describe("OAuth state and token encryption", () => {
     expect(verifyOAuthState(state)?.workspaceId).toBe("workspace_123");
   });
 
+  it("binds a targeted reconnect to the selected Instagram account", () => {
+    const state = createOAuthState("workspace_123", "instagram_456");
+    expect(verifyOAuthState(state)).toMatchObject({
+      workspaceId: "workspace_123",
+      expectedInstagramId: "instagram_456",
+    });
+  });
+
   it("rejects tampered OAuth state", () => {
     const state = createOAuthState("workspace_123");
     expect(verifyOAuthState(`${state}tampered`)).toBeNull();

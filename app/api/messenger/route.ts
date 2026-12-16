@@ -8,8 +8,9 @@ import { encryptToken } from "@/lib/meta/oauth";
 import { getMetaGraphApiVersion } from "@/lib/env";
 import { isInstagramWindowOpen } from "@/lib/sequences/rules";
 
-const connect = z.object({ token: z.string().trim().min(1).max(4096) });
+const connect = z.object({ token: z.string().trim().min(1).max(4096), discover: z.boolean().optional() });
 const reply = z.object({ pageId: z.string(), recipientId: z.string(), text: z.string().trim().min(1).max(2000) });
+const pageAction = z.object({ pageId: z.string().regex(/^\d+$/) });
 
 export async function GET() {
   const context = await getCurrentWorkspaceContext();
@@ -29,8 +30,23 @@ export async function POST(request: Request) {
   const headers = { Authorization: `Bearer ${input.data.token}` };
   const base = `https://graph.facebook.com/${getMetaGraphApiVersion()}`;
   try {
-    const response = await fetch(`${base}/me?fields=id,name,category`, { headers, cache: "no-store" });
-    const page = z.object({ id: z.string().regex(/^\d+$/), name: z.string(), category: z.string() }).safeParse(await response.json());
+    if (input.data.discover) {
+      const response = await fetch(`${base}/me/accounts?fields=id,name,access_token`, { headers, cache: "no-store" });
+      const payload = await response.json();
+      const pages = z.object({ data: z.array(z.object({ id: z.string().regex(/^\d+$/), name: z.string(), access_token: z.string().min(1) })) }).safeParse(payload);
+      if (!response.ok || !pages.success) return NextResponse.json({ error: "Meta could not list the Facebook Pages for this token" }, { status: 400 });
+      for (const page of pages.data.data) {
+        const accessToken = encryptToken(page.access_token);
+        await prisma.messengerPage.createMany({ data: [{ id: page.id, name: page.name, accessToken, workspaceId: context.workspaceId }], skipDuplicates: true });
+        await prisma.messengerPage.updateMany({ where: { id: page.id, workspaceId: context.workspaceId }, data: { name: page.name, accessToken } });
+      }
+      return NextResponse.json({ pages: pages.data.data.map(({ id, name }) => ({ id, name })) });
+    }
+    // Page access tokens may not expose the optional category field depending
+    // on the app's granted permissions. The ID and name are sufficient to
+    // verify and persist a Messenger Page connection.
+    const response = await fetch(`${base}/me?fields=id,name`, { headers, cache: "no-store" });
+    const page = z.object({ id: z.string().regex(/^\d+$/), name: z.string() }).safeParse(await response.json());
     if (!response.ok || !page.success) return NextResponse.json({ error: "Meta did not accept this Facebook Page access token" }, { status: 400 });
     const { id, name } = page.data;
     const accessToken = encryptToken(input.data.token);
@@ -67,4 +83,15 @@ export async function PATCH(request: Request) {
   } catch {
     return NextResponse.json({ error: "Delivery could not be confirmed" }, { status: 502 });
   }
+}
+
+export async function DELETE(request: Request) {
+  const context = await getCurrentWorkspaceContext();
+  if (!context || !canManageWorkspace(context.role)) return NextResponse.json({ error: "Administrator required" }, { status: 403 });
+  const input = pageAction.safeParse(await request.json().catch(() => null));
+  if (!input.success) return NextResponse.json({ error: "A Facebook Page is required" }, { status: 400 });
+  const page = await prisma.messengerPage.findFirst({ where: { id: input.data.pageId, workspaceId: context.workspaceId }, select: { id: true } });
+  if (!page) return NextResponse.json({ error: "Page unavailable" }, { status: 404 });
+  await prisma.messengerPage.delete({ where: { id: page.id } });
+  return NextResponse.json({ success: true });
 }
