@@ -17,6 +17,9 @@ import {
 export const dynamic = "force-dynamic";
 
 const captureLinkFields = {
+  languageChoice: z.boolean().optional(),
+  defaultLanguage: z.enum(["en","es"]).optional(),
+  dmMessageEs: z.string().trim().min(1).max(1000).nullish(),
   afterCaptureLinkUrl: z.string().trim().refine(isCaptureLink, "Use an HTTP or HTTPS link").nullish(),
   afterCaptureMessageEn: z.string().trim().max(640).nullish(),
   afterCaptureMessageEs: z.string().trim().max(640).nullish(),
@@ -327,6 +330,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (parsed.data.languageChoice && !parsed.data.dmMessageEs)
+    return NextResponse.json({ error: "Add the Spanish DM." }, { status: 400 });
+
   const requestedInstagramAccountId =
     parsed.data.instagramAccountId && parsed.data.instagramAccountId !== "all"
       ? parsed.data.instagramAccountId
@@ -427,6 +433,9 @@ export async function POST(request: NextRequest) {
       matchAnyWord,
       dmTriggerEnabled: parsed.data.dmTriggerEnabled,
       dmMessage: parsed.data.dmMessage,
+      languageChoice: parsed.data.languageChoice,
+      defaultLanguage: parsed.data.defaultLanguage,
+      dmMessageEs: parsed.data.dmMessageEs,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
         ? parsed.data.openingDmMessage || null
@@ -536,6 +545,10 @@ export async function PATCH(request: NextRequest) {
     secondaryButtonLabel,
     ...automationData
   } = parsed.data;
+  if ((automationData.languageChoice ?? existing.languageChoice) &&
+    !(automationData.dmMessageEs === undefined ? existing.dmMessageEs : automationData.dmMessageEs))
+    return NextResponse.json({ error: "Add the Spanish DM." }, { status: 400 });
+
   const dmTriggerEnabled =
     parsed.data.dmTriggerEnabled ??
     (existing.dmTriggerEnabled && !existing.postId && !existing.matchAnyPost && !existing.pendingNextReel);

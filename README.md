@@ -159,3 +159,35 @@ return [{ json: JSON.parse(raw.toString('utf8')) }];
 ```
 
 The timestamp is Unix time in seconds. Only the body is signed, so the timestamp check alone cannot prevent replay. Keep the contact ID deduplication step.
+
+## Phase 2: language choice, flow logic and test mode
+
+These features are off by default. Existing automations and linear sequences require no edits.
+
+### Language choice
+
+In the automation editor, enable **Ask English / Español first**. Enter both DMs, choose the fallback language and save. The choice replaces the opening prompt. The two versions share links and follow settings. For phone capture, configure the English and Spanish retry and confirmation texts in **Settings → Capture**. The selected language also controls the after-capture link message.
+
+Instagram DMs use quick replies. Comment-triggered private replies use two postback buttons because quick replies may be unavailable on that surface. Both enter the same worker path. A typed answer works too, regardless of case or accents. An unknown or ambiguous reply gets one more prompt. A second miss uses the configured fallback. The worker stores the result in `Contact.language` as `en` or `es`. Each contact can have one pending language question per connected account. A newer question supersedes the previous one.
+
+### Sequence logic
+
+Open a sequence, add steps with **+ Message**, then open a step and select **Step type**. Create the destination steps before connecting branches. Select **Save Flow** and then **Save Sequence**.
+
+- **Condition** checks a tag, a nonempty custom field, a whole keyword in the last reply, or language. Set both **yes** and **no** destinations. Either can end the flow.
+- **Action** adds or removes a tag, sets a text field, starts another flow for the same contact, or hands off. Handoff sets the Phase 1 flag and adds `needs-human`. Production targets must be active. Automations must belong to the same Instagram account and sequences to the same workspace. Existing sequence enrollment deduplication still applies.
+- **Randomizer** accepts two to ten positive relative weights. For example, 1 and 3 give each contact a 25% and 75% chance respectively. Actual totals vary.
+
+Logic steps do not send messages. Delays apply before each step. Routes must be acyclic and the longest path must stay under 24 hours. Starting another flow carries forward the original interaction time. Only a fresh user message or tap can renew the messaging window.
+
+### Test mode
+
+As workspace owner, open a saved automation or sequence and select **Enable test code**. DM the exact code, including capitalization and no extra whitespace, to the connected Instagram account. Anyone with the code can test the saved flow for themselves, including a paused flow or a draft with steps. **Regenerate code** replaces the previous code. **Disable** prevents new runs.
+
+A test sends real DMs only to the tester when deployed. The code bypasses keyword triggers and phone capture. Subsequent steps can update the tester's contact, including language, tags, fields, phone capture and handoff. Use a dedicated tester. The same handoff and messaging-window checks apply. Worker logs mark runs with `[TEST]`. Test sends skip production DM logs and quota, test enrollments are excluded from production totals, and test captures skip outbound lead webhooks and exports.
+
+### EasyPanel deploy and rollback
+
+1. Run `npx prisma migrate deploy` against the deployment database. Migration `20261215010000_phase2_flow_features` only adds nullable or defaulted columns and a new table.
+2. Redeploy both the web service and the DM worker from the same version.
+3. To roll back, pause flows using new logic and allow pending tests to finish, then redeploy the previous image for both services. Leave the migration in place. The old code ignores the added columns and table. It cannot interpret new logic steps.

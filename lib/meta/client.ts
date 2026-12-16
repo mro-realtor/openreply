@@ -174,7 +174,8 @@ export async function sendPrivateReplyWithButton(
   commentId: string,
   text: string,
   buttonTitle: string,
-  payload: string
+  payload: string,
+  second?: { title: string; payload: string }
 ): Promise<{ recipient_id: string; message_id: string }> {
   const response = await fetch(
     `${instagramGraphBase()}/${instagramAccountId}/messages`,
@@ -195,6 +196,7 @@ export async function sendPrivateReplyWithButton(
               text: text.slice(0, 640),
               buttons: [
                 { type: "postback", title: buttonTitle.slice(0, 20), payload },
+                ...(second ? [{ type: "postback", ...second }] : []),
               ],
             },
           },

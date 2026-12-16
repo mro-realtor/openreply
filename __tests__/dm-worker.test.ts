@@ -17,6 +17,7 @@ const {
   mockReleaseWorkspaceDMReservation,
 } = vi.hoisted(() => ({
   mockPrisma: {
+    flowCode: {findUnique:vi.fn()},
     sequenceEnrollment: {updateMany:vi.fn()},
     phoneLead: {update:vi.fn(),findFirst:vi.fn(),createMany:vi.fn(),updateMany:vi.fn()},
     contact: {findUnique:vi.fn(),upsert:vi.fn(),updateMany:vi.fn()},
@@ -58,6 +59,7 @@ vi.mock("@/lib/db/client", () => ({
 }));
 
 vi.mock("@/lib/meta/client", () => ({
+  sendDirectMessageWithQuickReplies:vi.fn(),
   sendPrivateReply: mockSendPrivateReply,
   sendPrivateReplyWithLinkButton: mockSendPrivateReplyWithLinkButton,
   sendPrivateReplyWithButton: mockSendPrivateReplyWithButton,
@@ -93,6 +95,7 @@ vi.mock("@/lib/meta/oauth", () => ({
 
 vi.mock("@/lib/utils/keyword-matcher", () => ({
   matchKeywords: mockMatchKeywords,
+  stripSpecialCharacters: (text:string) => text,
 }));
 
 vi.mock("@/lib/utils/rate-limiter", () => ({
@@ -926,6 +929,119 @@ describe("DM Worker — explicit trigger scope", () => {
     followPromptButtonLabel: null,
   };
 
+  it("runs a paused campaign only for the exact code sender without keywords or production accounting", async () => {
+    const code = "OR-" + "b".repeat(32);
+    mockPrisma.flowCode.findUnique.mockResolvedValueOnce({ kind: "automation", flowId: mockAutomation.id });
+    mockPrisma.automation.findMany
+      .mockResolvedValueOnce([{ ...mockAutomation, isActive: false }])
+      .mockResolvedValueOnce([]);
+    const processor = getProcessor();
+    await processor(createMockMessageJob({ messageText: code, senderId: "tester" }));
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual({
+      id: mockAutomation.id,
+      instagramAccount: { instagramId: "ig_456" },
+    });
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "ig_456",
+      "tester",
+      expect.any(String),
+    );
+    expect(mockPrisma.contact.upsert).not.toHaveBeenCalled();
+    expect(mockMatchKeywords).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert).not.toHaveBeenCalled();
+    await processor(createMockMessageJob({ messageText: code, padded: true, senderId: "ordinary" }));
+    expect(mockPrisma.flowCode.findUnique).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[1][0].where.isActive).toBe(true);
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not pass revoked codes to any-word automations", async () => {
+    mockPrisma.flowCode.findUnique.mockResolvedValueOnce(null);
+    await getProcessor()(createMockMessageJob({ messageText: "OR-" + "c".repeat(32) }));
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("uses private postbacks for comment language choice and delivers English on tap", async () => {
+    const campaign = {
+      ...mockAutomation,
+      languageChoice: true,
+      dmMessage: "English variant",
+      dmMessageEs: "Spanish variant",
+    };
+    mockPrisma.automation.findMany.mockResolvedValue([campaign]);
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReplyWithButton).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "ig_456",
+      "comment_555",
+      "English / Español",
+      "English",
+      "language:en",
+      { title: "Español", payload: "language:es" },
+    );
+    const state = mockPrisma.contact.upsert.mock.calls.at(-1)![0].create;
+    mockPrisma.contact.upsert.mockResolvedValueOnce({ ...state, id: "person" });
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({ defaultLanguage: "es" });
+    mockPrisma.contact.updateMany.mockResolvedValue({ count: 1 });
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "language:en",
+        interactionAt: Date.now(),
+      }),
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "ig_456",
+      "commenter_999",
+      "English variant",
+    );
+  });
+
+  it("asks first, then delivers Spanish from a quick reply and arms capture", async () => {
+    const { sendDirectMessageWithQuickReplies } = await import("@/lib/meta/client");
+    const campaign = {
+      ...generalDmAutomation,
+      languageChoice: true,
+      dmMessageEs: "Tu teléfono",
+      captureSettings: { enabled: true },
+    };
+    mockPrisma.automation.findMany.mockResolvedValue([campaign]);
+    const processor = getProcessor();
+    await processor(createMockMessageJob());
+    expect(sendDirectMessageWithQuickReplies).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "ig_456",
+      "commenter_999",
+      "English / Español",
+      expect.any(Array),
+    );
+    expect(mockPrisma.phoneLead.createMany).not.toHaveBeenCalled();
+    const state = mockPrisma.contact.upsert.mock.calls.at(-1)![0].create;
+    mockPrisma.contact.upsert.mockResolvedValueOnce({ ...state, id: "person" });
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({ defaultLanguage: "en" });
+    mockPrisma.contact.updateMany.mockResolvedValue({ count: 1 });
+
+    await processor(
+      createMockMessageJob({ messageId: "answer", messageText: "Español", quickReplyPayload: "language:es" }),
+    );
+    expect(mockPrisma.contact.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ language: "es" }) }),
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "ig_456",
+      "commenter_999",
+      "Tu teléfono",
+    );
+    expect(mockPrisma.phoneLead.createMany).toHaveBeenCalledOnce();
+  });
+
   it("replies only when the automation explicitly uses general DM scope", async () => {
     mockPrisma.automation.findMany.mockResolvedValue([generalDmAutomation]);
     const processor = getProcessor();
@@ -984,6 +1100,13 @@ describe("Phone capture worker", () => {
     state: "waiting",
     openedAt: new Date(Date.now() - 10000),
   };
+  it("uses the chosen capture language instead of the campaign default", async()=>{
+    mockPrisma.contact.upsert.mockResolvedValueOnce({id:"contact",language:"en",lead});
+    mockPrisma.automation.findFirst.mockResolvedValueOnce({languageChoice:true,captureSettings:{...config,confirmEn:"Thank you"}});
+    mockPrisma.phoneLead.updateMany.mockResolvedValueOnce({count:1});
+    await getProcessor()(message);
+    expect(mockSendDirectMessage).toHaveBeenCalledExactlyOnceWith(expect.anything(),"ig_456","commenter_999","Thank you");
+  });
   it("arms only after the opening button, follow gate and tracked reveal", async () => {
     const automation = {
       ...mockAutomation,

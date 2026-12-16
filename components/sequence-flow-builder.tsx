@@ -1,12 +1,15 @@
 "use client";
 
+import { LogicEditor, type Targets } from "./sequence-logic";
+import { outputs, type Logic } from "@/lib/sequences/logic";
+import { sequenceSteps } from "@/lib/sequences/rules";
 import SequenceTriggerForm, { type SavedSequenceTrigger } from "@/components/sequence-trigger-form";
 import SequenceRouteCanvas from "@/components/sequence-route-canvas";
 import { normalizeSequenceGraph, traceSequencePath } from "@/lib/sequences/graph";
 import { useEffect, useState } from "react";
 
 type ContentBlock = { type: "image" | "pdf" | "data" | "audio" | "video" | "card" | "gallery" | "dynamic"; url?: string; title?: string };
-type Step = { id?: string; routes?: Record<string, string | null>; quickReplies?: { id: string; title: string }[]; buttons?: { title: string; url: string }[]; contentBlocks?: ContentBlock[]; position?: { x: number; y: number }; message: string; delayMinutes: number };
+type Step = { logic?: Logic; id?: string; routes?: Record<string, string | null>; quickReplies?: { id: string; title: string }[]; buttons?: { title: string; url: string }[]; contentBlocks?: ContentBlock[]; position?: { x: number; y: number }; message: string; delayMinutes: number };
 
 type Campaign = {
   id: string;
@@ -30,8 +33,9 @@ const triggerTypes = [
 type Trigger = typeof triggerTypes[number]["id"];
 
 export default function SequenceFlowBuilder({
-  steps, initialIndex, campaigns, assignedIds, editable, onBack, onSave, sequenceId, onTriggerAdded,
+  targets, steps, initialIndex, campaigns, assignedIds, editable, onBack, onSave, sequenceId, onTriggerAdded,
 }: {
+  targets: Targets;
   sequenceId: string;
   onTriggerAdded: (trigger: SavedSequenceTrigger) => void;
   steps: Step[];
@@ -42,7 +46,8 @@ export default function SequenceFlowBuilder({
   onBack: () => void;
   onSave: (steps: Step[], campaignIds: string[]) => void;
 }) {
-  const [messages, setMessages] = useState(steps);
+  const [index, setIndex] = useState(initialIndex);
+  const [messages, setMessages] = useState<Step[]>(() => steps.map(step => ({...step, id: step.id ?? globalThis.crypto.randomUUID()})));
   const [past, setPast] = useState<Step[][]>([]);
   const [future, setFuture] = useState<Step[][]>([]);
 
@@ -56,6 +61,7 @@ export default function SequenceFlowBuilder({
   function undo() {
     if (!past.length) return;
     setFuture((items) => [messages, ...items].slice(0, 50));
+    setIndex(current => Math.min(current, past[past.length - 1].length - 1));
     setMessages(past[past.length - 1]);
     setPast((items) => items.slice(0, -1));
   }
@@ -63,6 +69,7 @@ export default function SequenceFlowBuilder({
   function redo() {
     if (!future.length) return;
     setPast((items) => [...items, messages].slice(-50));
+    setIndex(current => Math.min(current, future[0].length - 1));
     setMessages(future[0]);
     setFuture((items) => items.slice(1));
   }
@@ -83,7 +90,6 @@ export default function SequenceFlowBuilder({
   });
 
 
-  const [index, setIndex] = useState(initialIndex);
   const [moreBlocks, setMoreBlocks] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const message = messages[index].message;
@@ -96,7 +102,7 @@ export default function SequenceFlowBuilder({
       const identified = current.map((step) => ({ ...step, id: step.id ?? globalThis.crypto.randomUUID() }));
       return [
         ...identified.map((step, position) => position === index
-          ? step.quickReplies?.length ? step : { ...step, routes: { ...step.routes, next: newId } }
+          ? step.quickReplies?.length || step.logic ? step : { ...step, routes: { ...step.routes, next: newId } }
           : step),
         { id: newId, routes: { next: null }, message: "", delayMinutes: 0 },
       ];
@@ -125,7 +131,7 @@ export default function SequenceFlowBuilder({
       ...step,
       quickReplies: next,
       routes: Object.fromEntries([
-        ...Object.entries(step.routes ?? {}).filter(([output]) => !output.startsWith("quickReply:")),
+        ...(next.length ? [] : [["next", null]]),
         ...next.map((reply) => [`quickReply:${reply.id}`, step.routes?.[`quickReply:${reply.id}`] ?? null]),
       ]),
     } : step));
@@ -165,15 +171,29 @@ export default function SequenceFlowBuilder({
   function updateButton(index: number, value: Partial<NonNullable<Step["buttons"]>[number]>) {
     setButtons(buttons.map((button, position) => position === index ? { ...button, ...value } : button));
   }
-  const invalidMessage = messages.some(step => !step.message.trim() || Boolean(step.quickReplies?.some((reply) => !reply.id.trim() || !reply.title.trim())) || Boolean(step.buttons?.length && (
+  const invalidMessage = messages.some(step => (!step.logic && !step.message.trim()) || Boolean(step.quickReplies?.some((reply) => !reply.id.trim() || !reply.title.trim())) || Boolean(step.buttons?.length && (
     step.message.trim().length > 640 || step.buttons.some(button => {
       try { return !button.title.trim() || !["http:", "https:"].includes(new URL(button.url).protocol); }
       catch { return true; }
     })
   )));
 
+  const result = sequenceSteps.safeParse(messages);
   const composer = (
     <div className="space-y-3">
+      <fieldset disabled={!editable}>
+        <LogicEditor step={messages[index]} steps={messages} targets={targets} update={(logic, routes) => {
+          changeMessages(current => current.map((step, i) => {
+            if (i !== index) return step;
+            const next = step.routes === undefined ? current[i+1]?.id ?? null : step.routes.next ?? null;
+            return { id:step.id, position:step.position, message:logic ? "" : step.message, delayMinutes:step.delayMinutes, logic,
+              routes:routes ?? Object.fromEntries(outputs(logic).map(key=>[key,
+                logic?.type==="action" && logic.action==="handoff" ? null : key==="next" ? next : step.routes?.[key] ?? null])) };
+          }));
+        }}/>
+      </fieldset>
+      {!result.success && !invalidMessage && <p role="alert" className="text-sm text-red-700">{result.error.issues[0].message}</p>}
+      {!messages[index].logic && <>
       <p className="border-b border-[#e5e7eb] pb-4 text-sm">Send <span className="font-medium text-[#0069dc]">within 24 hour window</span></p>
       <label className="sr-only" htmlFor="sequence-message-text">Send Message</label>
       <textarea id="sequence-message-text" placeholder="Enter your text…" rows={6}
@@ -237,6 +257,7 @@ export default function SequenceFlowBuilder({
         <button type="button" className={control + " w-full text-left"} aria-expanded={moreBlocks}
           onClick={() => setMoreBlocks(!moreBlocks)}>{moreBlocks ? "Show less" : "More"}</button>
       </div>
+      </>}
     </div>
   );
 
@@ -248,7 +269,7 @@ export default function SequenceFlowBuilder({
           <div key={messages[stepIndex].id ?? stepIndex} className="mt-3">
             {pathIndex > 0 && <p className="mb-1 text-center text-xs text-[#697586]">Next Step</p>}
             <p className="whitespace-pre-wrap break-words rounded-2xl bg-[#f0f1f3] p-3 text-sm">
-              {messages[stepIndex].message.trim() || "Your message appears here."}
+              {messages[stepIndex].logic?.type || messages[stepIndex].message.trim() || "Your message appears here."}
             </p>
             {messages[stepIndex].quickReplies?.map((reply) => (
               <p key={reply.id} className="mt-1 rounded-lg border border-[#dce0e5] p-2 text-center text-sm text-[#0069dc]">{reply.title || "Quick reply"}</p>
@@ -278,7 +299,7 @@ export default function SequenceFlowBuilder({
             Go to {basic ? "Flow" : "Basic"} Builder
           </button>
           <button className={control} onClick={() => setPanel(panel === "preview" ? undefined : "preview")}>Preview</button>
-          {editable && <button className={blue} disabled={invalidMessage} onClick={() => onSave(normalizeSequenceGraph(messages.map((step) => ({ ...step, message: step.message.trim() }))), ids)}>Save Flow</button>}
+          {editable && <button className={blue} disabled={invalidMessage || !result.success} onClick={() => onSave(normalizeSequenceGraph(messages.map((step) => ({ ...step, message: step.message.trim() }))), ids)}>Save Flow</button>}
         </div>
       </header>
 

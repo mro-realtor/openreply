@@ -17,8 +17,9 @@ export async function GET() {
       where,
       orderBy: { createdAt: "desc" },
       include: {
-        _count: { select: { enrollments: true } },
+        _count: { select: { enrollments: { where: { testRecipient: null } } } },
         enrollments: {
+          where: { testRecipient: null },
           orderBy: { updatedAt: "desc" },
           take: 20,
           select: {

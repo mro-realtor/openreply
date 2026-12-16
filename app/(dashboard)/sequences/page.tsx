@@ -3,10 +3,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { SavedSequenceTrigger } from "@/components/sequence-trigger-form";
+import FlowCode from "@/components/flow-code";
+import { maxSequencePathDelay } from "@/lib/sequences/graph";
+import type { Logic } from "@/lib/sequences/logic";
 import SequenceFlowBuilder from "@/components/sequence-flow-builder";
 import AutomationTabs from "@/components/automation-tabs";
 
-type Step = { buttons?: { title: string; url: string }[]; position?: { x: number; y: number }; delayMinutes: number; message: string };
+type Step = { logic?: Logic; id?:string; routes?:Record<string,string|null>; buttons?: { title: string; url: string }[]; position?: { x: number; y: number }; delayMinutes: number; message: string };
 type Enrollment = {
   id: string;
   recipientName: string | null;
@@ -211,8 +214,8 @@ function SequenceEditor({ sequence, data, refresh, onBack }: {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const totalDelay = steps.reduce((total, step) => total + step.delayMinutes, 0);
-  const invalid = !name.trim() || steps.some((step) => !step.message.trim()) || totalDelay >= 1440 || (enabled && !steps.length);
+  const totalDelay = maxSequencePathDelay(steps);
+  const invalid = !name.trim() || steps.some((step) => !step.logic && !step.message.trim()) || totalDelay >= 1440 || (enabled && !steps.length);
   const dirty = name !== sequence.name || enabled !== sequence.enabled ||
     JSON.stringify(steps) !== JSON.stringify(sequence.steps) ||
     data.campaigns.some((campaign) => campaignIds.includes(campaign.id) !== (campaign.sequenceId === sequence.id));
@@ -240,6 +243,7 @@ function SequenceEditor({ sequence, data, refresh, onBack }: {
 
   if (edit?.kind === "message") {
     return <SequenceFlowBuilder
+      targets={{ automation: campaigns, sequence: data.sequences.filter(item => item.id !== sequence.id) }}
       sequenceId={sequence.id}
       onTriggerAdded={(trigger) => {
         setNewTriggers((current) => [...current, trigger]);
@@ -284,6 +288,7 @@ function SequenceEditor({ sequence, data, refresh, onBack }: {
       </header>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
+      <FlowCode kind="sequence" flowId={sequence.id} />
       <section aria-label="Messages" className={panel + " overflow-x-auto"}>
         {steps.length ? (
           <table className={table}>
@@ -297,17 +302,17 @@ function SequenceEditor({ sequence, data, refresh, onBack }: {
                   <td><button className="max-w-lg truncate text-left font-semibold text-[#0061cb] hover:underline"
                     disabled={busy}
                     onClick={() => setEdit({ index, kind: "message" })}>
-                    {step.message || "Create New Reply"}</button></td>
+                    {step.logic?.type || step.message || "Create New Reply"}</button></td>
                   <td><button className={button} disabled={!data.editable || busy}
                     aria-label={`Remove message ${index + 1}`}
-                    onClick={() => setSteps((items) => items.filter((_, position) => position !== index))}>Remove</button></td>
+                    onClick={() => setSteps((items) => items.filter((_, position) => position !== index).map(item => !item.routes ? item : {...item, routes:Object.fromEntries(Object.entries(item.routes).map(([key,id])=>[key,id===step.id?null:id]))}))}>Remove</button></td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : <p className="px-5 pt-5 text-sm text-[#535d6c]">You have no messages.</p>}
         {data.editable && <div className="p-5"><button className={button} disabled={busy}
-          onClick={() => setSteps((items) => [...items, { delayMinutes: 5, message: "" }])}>+ Message</button></div>}
+          onClick={() => setSteps((items) => [...items, { ...(items.some(s=>s.id) ? {id:globalThis.crypto.randomUUID()} : {}), delayMinutes: 5, message: "" }])}>+ Message</button></div>}
       </section>
       <p className={`text-sm ${totalDelay >= 1440 ? "text-red-700" : "text-[#535d6c]"}`}>
         Instagram sequences must fit inside 24 hours. Pending messages stop when a contact replies.

@@ -1,4 +1,6 @@
+import { logicSchema, outputs, type Logic } from "./logic";
 export type SequenceGraphNode = {
+  logic?: Logic;
   id?: string;
   routes?: Record<string, string | null>;
   quickReplies?: Array<{ id: string; title: string }>;
@@ -21,7 +23,7 @@ export function arrangeSequencePositions<T extends SequenceGraphNode>(
 export function validateSequenceGraph(
   steps: readonly SequenceGraphNode[],
 ): void {
-  const hasGraphMetadata = steps.some((step) => step.id !== undefined || step.routes !== undefined);
+  const hasGraphMetadata = steps.some((step) => step.logic || step.id !== undefined || step.routes !== undefined);
   if (!hasGraphMetadata) return;
 
   const indexes = new Map<string, number>();
@@ -39,10 +41,17 @@ export function validateSequenceGraph(
         ids.add(reply.id);
       }
     }
+    if (step.logic) {
+      const parsed = logicSchema.safeParse(step.logic);
+      if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+      if (step.quickReplies?.length) throw new Error("Logic steps cannot have quick replies.");
+      if (outputs(step.logic).some(output => !Object.hasOwn(step.routes ?? {}, output)))
+        throw new Error("Connect each logic output or set it to End.");
+    }
     if (step.routes === undefined) return;
     const allowedOutputs = step.quickReplies?.length
       ? step.quickReplies.map((reply) => `quickReply:${reply.id}`)
-      : ["next"];
+      : outputs(step.logic);
     for (const [output, targetId] of Object.entries(step.routes)) {
       if (!allowedOutputs.includes(output)) throw new Error(`Unsupported sequence output: ${output}.`);
       if (targetId !== null && !indexes.has(targetId)) {

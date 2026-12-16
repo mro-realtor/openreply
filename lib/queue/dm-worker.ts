@@ -1,3 +1,6 @@
+import { isFlowCode } from "@/lib/flow-code";
+import { createHash } from "node:crypto";
+import { askLanguage, choices, prompt } from "@/lib/language";
 import { buildLinkButtons } from "@/lib/link-buttons";
 import {
   armInstagram,
@@ -28,6 +31,7 @@ import {
   getUserFollowStatus,
   sendCommentReply,
   sendDirectMessage,
+  sendDirectMessageWithQuickReplies,
   sendDirectMessageWithButton,
   sendDirectMessageWithLinkButton,
   sendPrivateReply,
@@ -122,7 +126,8 @@ async function sendRevealDirectMessage(
   automation: RevealAutomation,
   userId: string,
   commenterName: string | null,
-  context: string
+  context: string,
+  testRun?: string,
 ): Promise<void> {
   if (automation.trackedLinks.length === 0) {
     await sendDirectMessage(
@@ -145,7 +150,7 @@ async function sendRevealDirectMessage(
       commenterName,
     }) || "Here's your link:";
   const buttons = buildLinkButtons(
-    automation.trackedLinks,
+    testRun ? automation.trackedLinks.map(link => ({ url: link.destinationUrl, label: link.label || "Open link" })) : automation.trackedLinks,
     automation.linkButtonLabel
   );
 
@@ -171,7 +176,7 @@ async function sendRevealDirectMessage(
         accessToken,
         automation.instagramAccount.instagramId,
         userId,
-        buildInlineLinkFallback(
+        testRun ? [bodyText, ...automation.trackedLinks.map(link => link.destinationUrl)].join("\n") : buildInlineLinkFallback(
           automation.dmMessage,
           commenterName,
           automation.trackedLinks,
@@ -534,13 +539,17 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // status at comment time: confirmed followers get the link now, everyone
     // else gets the "follow me first" prompt (re-verified on tap).
     let sendFollowPrompt = false;
-    if (automation.requireFollow && !useOpeningDm) {
+    if (!automation.languageChoice && automation.requireFollow && !useOpeningDm) {
       const alreadyFollows = await getUserFollowStatus(accessToken, commenterId);
       sendFollowPrompt = alreadyFollows !== true;
     }
 
     try {
-      if (useOpeningDm) {
+      if (automation.languageChoice) {
+        await askLanguage(automation, commenterId);
+        await sendPrivateReplyWithButton(accessToken, instagramAccountId, commentId, prompt,
+          choices[0].title, choices[0].payload, choices[1]);
+      } else if (useOpeningDm) {
         const openingText = renderMessageWithTracking({
           message: automation.openingDmMessage as string,
           commenterName,
@@ -635,7 +644,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         );
       }
 
-      if (automation.captureSettings?.enabled && !useOpeningDm && !sendFollowPrompt) {
+      if (!automation.languageChoice && automation.captureSettings?.enabled && !useOpeningDm && !sendFollowPrompt) {
         await armInstagram(automation, commenterId, commenterName, matchResult.matchedKeyword, mediaId);
       }
 
@@ -685,6 +694,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   const { instagramAccountId, userId, payload, fallback } = job.data;
 
+  if (payload.startsWith("language:") || payload.startsWith("testfollow:")) {
+    if (!job.data.interactionAt || fallback) return;
+    return processMessage({ instagramAccountId, senderId: userId, messageId: job.data.mid ?? payload + job.data.interactionAt,
+      messageText: choices.find(choice => choice.payload === payload)?.title ?? "", quickReplyPayload: payload,
+      interactionAt: job.data.interactionAt }, job.attemptsMade);
+  }
   const isFollowCheck = payload.startsWith("followcheck:");
   if (!isFollowCheck && !payload.startsWith("reveal:")) return;
   const automationId = payload.slice(
@@ -726,6 +741,14 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     interactionAt = contact?.lastInteractionAt?.getTime();
   }
   if (!isInstagramWindowOpen(interactionAt, Date.now())) return;
+  if (automation.languageChoice) {
+    if (fallback) return;
+    const contact = await prisma.contact.findUnique({ where: {
+      instagramAccountId_recipientId: { instagramAccountId: automation.instagramAccountId, recipientId: userId }
+    } });
+    if (!contact?.language || contact.choiceAutomationId) return;
+    if (contact.language === "es" && automation.dmMessageEs) automation.dmMessage = automation.dmMessageEs;
+  }
   // Duplicate sends are enabled: every button tap re-sends the reveal
   // instead of only firing once per person.
   const dedupeId = `reveal:${userId}`;
@@ -914,8 +937,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
   const { instagramAccountId, userId, automationId, commenterName } = job.data;
 
+  if (job.data.testRun) console.info("[TEST] follow-up", automationId);
   const automation = await prisma.automation.findFirst({
-    where: { id: automationId, isActive: true },
+    where: { id: automationId, ...(job.data.testRun ? {} : { isActive: true }) },
     include: { instagramAccount: true },
   });
 
@@ -967,35 +991,97 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * comments) and delivers the reveal directly, honouring the follow gate.
  * Dedup is per inbound message id, so each message triggers at most one reply.
  */
-async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
-  const { instagramAccountId, messageId, messageText, senderId, interactionAt, quickReplyPayload } = job.data;
-  if (
-    await instagramReply(
+async function processMessage(data: ProcessMessageJob, attemptsMade: number): Promise<void> {
+  const { instagramAccountId, messageId, messageText, senderId, interactionAt, quickReplyPayload } = data;
+  let { targetId, testRun } = data;
+  let language: string | null | undefined;
+  const open = isInstagramWindowOpen(interactionAt, Date.now());
+  if (!targetId && !quickReplyPayload && !data.padded && isFlowCode(messageText)) {
+    const code = await prisma.flowCode.findUnique({ where: { code: messageText } });
+    if (!code || !open) return;
+    const account = await prisma.instagramAccount.findUnique({ where: { instagramId: instagramAccountId } });
+    if (!account || (await handedOff(account.id, senderId))) return;
+    testRun = createHash("sha256")
+      .update(JSON.stringify([instagramAccountId, senderId, messageId]))
+      .digest("hex");
+
+    if (code.kind === "sequence") {
+      console.info("[TEST] sequence request", code.flowId);
+      await enrollInSequence(
+        {
+          id: null,
+          sequenceId: code.flowId,
+          workspaceId: account.workspaceId,
+          instagramAccountId: account.id,
+        },
+        senderId,
+        null,
+        interactionAt,
+        testRun,
+      );
+      return;
+    }
+    targetId = code.flowId;
+  }
+  if (quickReplyPayload?.startsWith("testfollow:")) {
+    if (!open) return;
+    const contact = await prisma.contact.findFirst({
+      where: {
+        instagramAccount: { instagramId: instagramAccountId },
+        recipientId: senderId,
+        testFollowId: quickReplyPayload.slice(11),
+      },
+    });
+    if (!contact?.choiceTestRun || !contact.testFollowId) return;
+    targetId = contact.testFollowId;
+    testRun = contact.choiceTestRun;
+    language = contact.language;
+    const claimed = await prisma.contact.updateMany({
+      where: { id: contact.id, testFollowId: targetId, choiceTestRun: testRun },
+      data: { testFollowId: null },
+    });
+    if (!claimed.count) return;
+  }
+  if (!targetId) {
+    const reply = await instagramReply(
       instagramAccountId,
       senderId,
       messageId,
       messageText,
-      interactionAt
-    )
-  ) {
+      interactionAt,
+      quickReplyPayload,
+    );
+    if (reply === true) {
+      await cancelOnReply(instagramAccountId, senderId, interactionAt);
+      return;
+    }
+    if (!open) return;
+    if (reply) {
+      ({ targetId, testRun, language } = reply);
+    } else if (quickReplyPayload) {
+      const routed = await routeSequenceQuickReply(
+        instagramAccountId,
+        senderId,
+        quickReplyPayload,
+        interactionAt ?? 0,
+      );
+      if (routed.length) await cancelOnReply(instagramAccountId, senderId, interactionAt, routed);
+      return;
+    }
     await cancelOnReply(instagramAccountId, senderId, interactionAt);
-    return;
   }
-  if (!isInstagramWindowOpen(interactionAt, Date.now())) return;
-  if (quickReplyPayload) {
-    const routed = await routeSequenceQuickReply(instagramAccountId, senderId, quickReplyPayload, interactionAt ?? 0);
-    if (routed.length) await cancelOnReply(instagramAccountId, senderId, interactionAt, routed);
-    return;
-  }
-  await cancelOnReply(instagramAccountId, senderId, interactionAt);
-
+  if (!open) return;
   const automations = await prisma.automation.findMany({
     where: {
-      dmTriggerEnabled: true,
-      postId: null,
-      matchAnyPost: false,
-      pendingNextReel: false,
-      isActive: true,
+      ...(targetId
+        ? { id: targetId }
+        : {
+            dmTriggerEnabled: true,
+            postId: null,
+            matchAnyPost: false,
+            pendingNextReel: false,
+          }),
+      ...(testRun ? {} : { isActive: true }),
       instagramAccount: { instagramId: instagramAccountId },
     },
     include: {
@@ -1012,47 +1098,64 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
   const dedupeId = `dm:${messageId}`;
 
-  const matchedAutomation = automations
-    .filter(isGeneralDmTrigger)
-    .map((automation) => ({
-      automation,
-      matchResult: automation.matchAnyWord
-        ? { matched: true, matchedKeyword: null }
-        : matchKeywords(messageText, automation.keywords, automation.wholeWordMatch),
-    }))
-    .find((candidate) => candidate.matchResult.matched);
+  const matchedAutomation = targetId
+    ? automations
+        .filter((a) => a.id === targetId && a.instagramAccount.instagramId === instagramAccountId)
+        .map((automation) => ({ automation, matchResult: { matched: true, matchedKeyword: null } }))[0]
+    : automations
+        .filter(isGeneralDmTrigger)
+        .map((automation) => ({
+          automation,
+          matchResult: automation.matchAnyWord
+            ? { matched: true, matchedKeyword: null }
+            : matchKeywords(messageText, automation.keywords, automation.wholeWordMatch),
+        }))
+        .find((candidate) => candidate.matchResult.matched);
   if (!matchedAutomation) return;
   const { automation, matchResult } = matchedAutomation;
+  if (targetId && (await handedOff(automation.instagramAccountId, senderId))) return;
+  if (testRun) console.info("[TEST] automation", automation.id);
+  const asking = automation.languageChoice && !language;
+  const opening =
+    targetId &&
+    !quickReplyPayload &&
+    !automation.languageChoice &&
+    automation.openingDmEnabled &&
+    automation.openingDmMessage &&
+    automation.openingDmButtonLabel;
+  if (automation.languageChoice && language === "es" && automation.dmMessageEs) {
+    automation.dmMessage = automation.dmMessageEs;
+  }
 
-    const existingLog = await prisma.dmLog.findUnique({
-      where: {
-        automationId_commentId: {
-          automationId: automation.id,
-          commentId: dedupeId,
+  const existingLog = testRun
+    ? null
+    : await prisma.dmLog.findUnique({
+        where: {
+          automationId_commentId: {
+            automationId: automation.id,
+            commentId: dedupeId,
+          },
         },
-      },
-    });
+      });
 
-    // Already replied to this message (or deliberately skipped it) — a retry
-    // of the job must not send a second DM.
-    if (
-      existingLog?.status === "SENT" ||
-      existingLog?.status === "SKIPPED_PLAN_LIMIT"
-    ) {
-      return;
-    }
+  // Already replied to this message (or deliberately skipped it) — a retry
+  // of the job must not send a second DM.
+  if (existingLog?.status === "SENT" || existingLog?.status === "SKIPPED_PLAN_LIMIT") {
+    return;
+  }
 
-    const logBase = {
-      workspaceId: automation.workspaceId,
-      automationId: automation.id,
-      instagramAccountId: automation.instagramAccountId,
-      commenterId: senderId,
-      commentText: messageText,
-      commentId: dedupeId,
-      matchedKeyword: matchResult.matchedKeyword,
-    };
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: senderId,
+    commentText: messageText,
+    commentId: dedupeId,
+    matchedKeyword: matchResult.matchedKeyword,
+  };
 
-    if (!automation.instagramAccount.accessToken) {
+  if (!automation.instagramAccount.accessToken) {
+    if (!testRun)
       await prisma.dmLog.upsert({
         where: {
           automationId_commentId: {
@@ -1070,13 +1173,14 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: "No Instagram access token available",
         },
       });
-      return;
-    }
+    return;
+  }
 
-    let accessToken: string;
-    try {
-      accessToken = decryptToken(automation.instagramAccount.accessToken);
-    } catch {
+  let accessToken: string;
+  try {
+    accessToken = decryptToken(automation.instagramAccount.accessToken);
+  } catch {
+    if (!testRun)
       await prisma.dmLog.upsert({
         where: {
           automationId_commentId: {
@@ -1094,32 +1198,35 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: "Failed to decrypt Instagram access token",
         },
       });
-      return;
-    }
+    return;
+  }
 
-    // Reuse a name captured on an earlier interaction so {username} still
-    // renders — the messages webhook carries only the sender's IGSID.
-    const priorLog = await prisma.dmLog.findFirst({
-      where: { automationId: automation.id, commenterId: senderId },
-      select: { commenterName: true },
-    });
-    const commenterName = priorLog?.commenterName ?? null;
+  // Reuse a name captured on an earlier interaction so {username} still
+  // renders — the messages webhook carries only the sender's IGSID.
+  const priorLog = await prisma.dmLog.findFirst({
+    where: { automationId: automation.id, commenterId: senderId },
+    select: { commenterName: true },
+  });
+  const commenterName = priorLog?.commenterName ?? null;
 
-    // Follow gate: anyone not confirmed as a follower gets the prompt instead of
-    // the link, with the same `followcheck:` button that re-verifies on tap.
-    // `null` (unverifiable) prompts too — this is first contact, exactly like a
-    // comment, so it follows processComment's fail-closed rule rather than the
-    // postback path's fail-open one. Fail-open is only safe after a tap, where
-    // the user has already claimed to follow; here it would hand the link to
-    // anyone whose status the API happens not to resolve.
-    let sendFollowPrompt = false;
-    if (automation.requireFollow) {
-      const follows = await getUserFollowStatus(accessToken, senderId);
-      sendFollowPrompt = follows !== true;
-    }
+  // Follow gate: anyone not confirmed as a follower gets the prompt instead of
+  // the link, with the same `followcheck:` button that re-verifies on tap.
+  // `null` (unverifiable) prompts too — this is first contact, exactly like a
+  // comment, so it follows processComment's fail-closed rule rather than the
+  // postback path's fail-open one. Fail-open is only safe after a tap, where
+  // the user has already claimed to follow; here it would hand the link to
+  // anyone whose status the API happens not to resolve.
+  let sendFollowPrompt = false;
+  if (!opening && !asking && automation.requireFollow) {
+    const follows = await getUserFollowStatus(accessToken, senderId);
+    sendFollowPrompt = follows !== true;
+  }
 
-    const usage = await reserveWorkspaceDMSend(automation.workspaceId);
-    if (!usage.allowed) {
+  const usage = testRun
+    ? { allowed: true, periodStart: null, limit: 0 }
+    : await reserveWorkspaceDMSend(automation.workspaceId);
+  if (!usage.allowed) {
+    if (!testRun)
       await prisma.dmLog.upsert({
         where: {
           automationId_commentId: {
@@ -1137,60 +1244,85 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: `Monthly DM limit reached (${usage.limit})`,
         },
       });
+    return;
+  }
+
+  try {
+    if (!isInstagramWindowOpen(interactionAt, Date.now())) {
+      if (!testRun) await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
       return;
     }
-
-    try {
-      if (sendFollowPrompt) {
-        const promptText = renderMessageWithoutLink({
-          message:
-            automation.followPromptMessage ||
-            "Almost there! Follow me and tap the button below to grab your link 💛",
-          commenterName,
+    if (asking) {
+      if (language === undefined) await askLanguage(automation, senderId, testRun, messageId);
+      await sendDirectMessageWithQuickReplies(accessToken, instagramAccountId, senderId, prompt, choices);
+    } else if (opening || sendFollowPrompt) {
+      if (testRun) {
+        const key = { instagramAccountId: automation.instagramAccountId, recipientId: senderId };
+        const state = { testFollowId: automation.id, choiceTestRun: testRun };
+        await prisma.contact.upsert({
+          where: { instagramAccountId_recipientId: key },
+          create: { ...key, ...state },
+          update: state,
         });
-        await sendDirectMessageWithButton(
-          accessToken,
-          automation.instagramAccount.instagramId,
-          senderId,
-          promptText,
-          automation.followPromptButtonLabel || "I'm following ✅",
-          `followcheck:${automation.id}`
-        );
-      } else {
-        await sendRevealDirectMessage(
-          accessToken,
-          automation,
-          senderId,
-          commenterName,
-          "message trigger"
-        );
-
-        // The link has been delivered, so the appreciation follow-up applies
-        // here exactly as it does after a button tap. Not scheduled behind the
-        // follow prompt — no link went out yet in that branch.
-        if (automation.captureSettings?.enabled) {
-          await armInstagram(automation, senderId, commenterName, matchResult.matchedKeyword, null);
-        } else if (automation.sequenceId) {
-          await enrollInSequence(automation, senderId, commenterName, interactionAt)
-            .catch((error) => console.error("[DM Worker] Sequence enrollment failed:", formatError(error)));
-        } else if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              userId: senderId,
-              interactionAt,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
-        }
       }
+      const promptText = renderMessageWithoutLink({
+        message: opening
+          ? automation.openingDmMessage!
+          : automation.followPromptMessage ||
+            "Almost there! Follow me and tap the button below to grab your link 💛",
+        commenterName,
+      });
+      await sendDirectMessageWithButton(
+        accessToken,
+        automation.instagramAccount.instagramId,
+        senderId,
+        promptText,
+        opening || automation.followPromptButtonLabel || "I'm following ✅",
+        testRun
+          ? `testfollow:${automation.id}`
+          : automation.requireFollow
+            ? `followcheck:${automation.id}`
+            : `reveal:${automation.id}`,
+      );
+    } else {
+      await sendRevealDirectMessage(
+        accessToken,
+        automation,
+        senderId,
+        commenterName,
+        "message trigger",
+        testRun,
+      );
 
+      // The link has been delivered, so the appreciation follow-up applies
+      // here exactly as it does after a button tap. Not scheduled behind the
+      // follow prompt — no link went out yet in that branch.
+      if (automation.captureSettings?.enabled) {
+        await armInstagram(automation, senderId, commenterName, matchResult.matchedKeyword, null, !!testRun);
+      } else if (automation.sequenceId) {
+        await enrollInSequence(automation, senderId, commenterName, interactionAt, testRun).catch((error) =>
+          console.error("[DM Worker] Sequence enrollment failed:", formatError(error)),
+        );
+      } else if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
+        await getDMQueue().add(
+          FOLLOWUP_JOB_NAME,
+          {
+            instagramAccountId: automation.instagramAccount.instagramId,
+            userId: senderId,
+            testRun,
+            interactionAt,
+            automationId: automation.id,
+            commenterName,
+          },
+          {
+            delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
+            jobId: `followup_${automation.id}_${senderId}${testRun ? "_" + testRun : ""}`,
+          },
+        );
+      }
+    }
+
+    if (!testRun)
       await prisma.dmLog.upsert({
         where: {
           automationId_commentId: {
@@ -1210,11 +1342,9 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: null,
         },
       });
-    } catch (error) {
-      await releaseWorkspaceDMReservation(
-        automation.workspaceId,
-        usage.periodStart
-      );
+  } catch (error) {
+    if (!testRun) await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+    if (!testRun)
       await prisma.dmLog.upsert({
         where: {
           automationId_commentId: {
@@ -1226,19 +1356,17 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           ...logBase,
           commenterName,
           status: "FAILED",
-          attempts: job.attemptsMade + 1,
+          attempts: attemptsMade + 1,
           errorMessage: formatError(error),
         },
         update: {
           status: "FAILED",
-          attempts: job.attemptsMade + 1,
+          attempts: attemptsMade + 1,
           errorMessage: formatError(error),
         },
       });
-      throw error;
-    }
- 
-
+    throw error;
+  }
 }
 
 async function processJob(job: Job<DmQueueJob>): Promise<void> {
@@ -1251,7 +1379,7 @@ async function processJob(job: Job<DmQueueJob>): Promise<void> {
     return processFollowUp(job as Job<ProcessFollowUpJob>);
   }
   if (job.name === MESSAGE_JOB_NAME) {
-    return processMessage(job as Job<ProcessMessageJob>);
+    return processMessage(job.data as ProcessMessageJob, job.attemptsMade);
   }
   return processComment(job as Job<ProcessCommentJob>);
 }
